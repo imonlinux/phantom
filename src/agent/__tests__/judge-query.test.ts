@@ -17,6 +17,10 @@ function lastInvocation(): { prompt: unknown; options: Record<string, unknown> }
 	return captured.invocation;
 }
 let streamText = "";
+// When true, the fake query returns a stream that never emits and rejects
+// when the abort signal fires, mirroring how the real subprocess dies on
+// an AbortController abort. Used only by the timeout test.
+let hangUntilAbort = false;
 
 async function* fakeJudgeStream(): AsyncGenerator<unknown> {
 	yield {
@@ -35,10 +39,22 @@ async function* fakeJudgeStream(): AsyncGenerator<unknown> {
 	};
 }
 
+function hangForeverStream(controller: AbortController): AsyncGenerator<unknown> {
+	return (async function* () {
+		await new Promise<never>((_resolve, reject) => {
+			controller.signal.addEventListener("abort", () => reject(new Error("This operation was aborted")));
+		});
+		yield {};
+	})();
+}
+
 mock.module("@anthropic-ai/claude-agent-sdk", () => ({
 	...sdk,
 	query: (invocation: { prompt: unknown; options: Record<string, unknown> }) => {
 		captured.invocation = invocation;
+		if (hangUntilAbort) {
+			return hangForeverStream(invocation.options.abortController as AbortController);
+		}
 		return fakeJudgeStream();
 	},
 }));
@@ -285,5 +301,39 @@ describe("runJudgeQuery role plumbing", () => {
 		expect(lastInvocation()?.options.model).toBe("main-model-x");
 		expect("model" in options).toBe(false);
 		expect("maxTokens" in options).toBe(false);
+	});
+
+	test("judge subprocess is sandboxed: no tools, no settings, scratch cwd", async () => {
+		captured.invocation = null;
+		streamText = '{"evolve":true,"reason":"x"}';
+		await runJudgeQuery(makeConfig(), {
+			role: "gate",
+			systemPrompt: "s",
+			userMessage: "u",
+			schema: GateSchema,
+		});
+		const opts = lastInvocation()?.options as Record<string, unknown>;
+		expect(opts.settingSources).toEqual([]);
+		expect(opts.tools).toEqual([]);
+		expect(String(opts.cwd)).toMatch(/phantom-judge$/);
+	});
+
+	test("role timeout aborts the judge call with JudgeSubprocessError", async () => {
+		captured.invocation = null;
+		hangUntilAbort = true;
+		try {
+			const config = makeConfig({ roles: { utility: { timeout_seconds: 1 } } });
+			await expect(
+				runJudgeQuery(config, {
+					role: "utility",
+					systemPrompt: "s",
+					userMessage: "u",
+					schema: GateSchema,
+					omitPreset: true,
+				}),
+			).rejects.toThrow(/judge \(utility\) timed out after 1s/);
+		} finally {
+			hangUntilAbort = false;
+		}
 	});
 });

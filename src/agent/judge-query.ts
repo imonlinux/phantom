@@ -1,3 +1,6 @@
+import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod/v4";
 import { type HelperRole, resolveModelRole } from "../config/model-roles.ts";
@@ -91,6 +94,16 @@ type JudgeEnvelopeFields = {
 const JSON_BLOCK = /^```(?:json)?\s*\n?/;
 const TRAILING_BLOCK = /\n?```\s*$/;
 
+// Spec 4.5: judges run against an empty scratch directory, not the repo.
+// The SDK reads project context (memory files, CLAUDE.md) from cwd and
+// injects it into the subprocess prompt; a judge's only evidence must be
+// the session summary handed to it in the prompt.
+function judgeScratchDir(): string {
+	const dir = join(tmpdir(), "phantom-judge");
+	mkdirSync(dir, { recursive: true });
+	return dir;
+}
+
 /**
  * Parse and validate a JSON response returned by a judge subprocess.
  *
@@ -169,6 +182,14 @@ export async function runJudgeQuery<T>(
 
 	const systemPrompt = buildSystemPrompt(judgePrompt, options.omitPreset === true);
 
+	// Spec 4.5: wall-clock bound on the judge call. On abort the helper
+	// raises JudgeSubprocessError("judge (<role>) timed out after <n>s");
+	// every caller already catches and fails open, so a stuck judge costs
+	// the role's configured timeout, not the turn.
+	const timeoutMs = resolved.timeoutMs;
+	const controller = new AbortController();
+	const timeoutHandle = timeoutMs !== null ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
 	const queryStream = query({
 		prompt: options.userMessage,
 		options: {
@@ -180,6 +201,12 @@ export async function runJudgeQuery<T>(
 			effort: resolved.effort,
 			thinking: getThinkingConfig(resolved.model),
 			persistSession: false,
+			// Judges are pure evaluators: no tools, no project/user settings,
+			// no hooks, no MCP servers, no session persistence (spec 4.5).
+			settingSources: [],
+			tools: [],
+			cwd: judgeScratchDir(),
+			abortController: controller,
 			env: { ...process.env, ...providerEnv },
 		},
 	});
@@ -202,6 +229,16 @@ export async function runJudgeQuery<T>(
 		durationMs: 0,
 	};
 
+	const throwIfTimedOut = (): never => {
+		partial.durationMs = Date.now() - startTime;
+		// Callers guard on timeoutMs being non-null; the ?? only satisfies
+		// the checker since closures do not inherit that narrowing.
+		throw new JudgeSubprocessError(
+			`judge (${options.role}) timed out after ${Math.round((timeoutMs ?? 0) / 1000)}s`,
+			partial,
+		);
+	};
+
 	const absorbUsage = (usage: unknown): void => {
 		if (!usage || typeof usage !== "object") return;
 		const u = usage as { input_tokens?: number; output_tokens?: number };
@@ -210,85 +247,94 @@ export async function runJudgeQuery<T>(
 	};
 
 	try {
-		for await (const message of queryStream) {
-			switch (message.type) {
-				case "assistant": {
-					// Assistant messages carry per-turn usage via the BetaMessage envelope.
-					// We treat any usage field on any pre-result message as signal so the
-					// partial cost survives a subprocess that never emits `result`.
-					const betaMessage = (message as { message?: { usage?: unknown } }).message;
-					if (betaMessage?.usage) absorbUsage(betaMessage.usage);
-					const content = extractTextFromMessage(message.message);
-					if (content) responseText = content;
-					break;
-				}
-				case "result": {
-					const msg = message as {
-						subtype: string;
-						result?: string;
-						total_cost_usd?: number;
-						usage?: { input_tokens?: number; output_tokens?: number };
-					};
-					if (msg.subtype === "success" && msg.result) {
-						responseText = msg.result;
+		try {
+			for await (const message of queryStream) {
+				switch (message.type) {
+					case "assistant": {
+						// Assistant messages carry per-turn usage via the BetaMessage envelope.
+						// We treat any usage field on any pre-result message as signal so the
+						// partial cost survives a subprocess that never emits `result`.
+						const betaMessage = (message as { message?: { usage?: unknown } }).message;
+						if (betaMessage?.usage) absorbUsage(betaMessage.usage);
+						const content = extractTextFromMessage(message.message);
+						if (content) responseText = content;
+						break;
 					}
-					if (msg.subtype !== "success") {
-						errored = msg.subtype;
+					case "result": {
+						const msg = message as {
+							subtype: string;
+							result?: string;
+							total_cost_usd?: number;
+							usage?: { input_tokens?: number; output_tokens?: number };
+						};
+						if (msg.subtype === "success" && msg.result) {
+							responseText = msg.result;
+						}
+						if (msg.subtype !== "success") {
+							errored = msg.subtype;
+						}
+						inputTokens = msg.usage?.input_tokens ?? 0;
+						outputTokens = msg.usage?.output_tokens ?? 0;
+						resultCostUsd = msg.total_cost_usd ?? 0;
+						gotResult = true;
+						break;
 					}
-					inputTokens = msg.usage?.input_tokens ?? 0;
-					outputTokens = msg.usage?.output_tokens ?? 0;
-					resultCostUsd = msg.total_cost_usd ?? 0;
-					gotResult = true;
-					break;
-				}
-				default: {
-					// Some non-assistant/non-result messages (system, task_*) also carry
-					// usage. Absorb anything we can see so partial cost is as accurate as
-					// possible without coupling to a specific subtype.
-					const anyMsg = message as { usage?: unknown };
-					if (anyMsg.usage) absorbUsage(anyMsg.usage);
-					break;
+					default: {
+						// Some non-assistant/non-result messages (system, task_*) also carry
+						// usage. Absorb anything we can see so partial cost is as accurate as
+						// possible without coupling to a specific subtype.
+						const anyMsg = message as { usage?: unknown };
+						if (anyMsg.usage) absorbUsage(anyMsg.usage);
+						break;
+					}
 				}
 			}
+		} catch (err: unknown) {
+			// An aborted controller surfaces as a stream error; report it as the
+			// role timeout rather than a generic transport failure.
+			if (controller.signal.aborted && timeoutMs !== null) throwIfTimedOut();
+			partial.durationMs = Date.now() - startTime;
+			const msg = err instanceof Error ? err.message : String(err);
+			throw new JudgeSubprocessError(`Judge subprocess stream failed: ${msg}`, partial);
 		}
-	} catch (err: unknown) {
-		partial.durationMs = Date.now() - startTime;
-		const msg = err instanceof Error ? err.message : String(err);
-		throw new JudgeSubprocessError(`Judge subprocess stream failed: ${msg}`, partial);
+
+		if (!gotResult) {
+			// Stream ended without a `result` frame at all. SIGKILL, process exit,
+			// or transport close. Partial cost is the best we have. An abort can
+			// also close the stream cleanly, hence the check before this branch.
+			if (controller.signal.aborted && timeoutMs !== null) throwIfTimedOut();
+			partial.durationMs = Date.now() - startTime;
+			throw new JudgeSubprocessError("Judge subprocess ended before emitting result", partial);
+		}
+
+		if (errored) {
+			partial.durationMs = Date.now() - startTime;
+			// Prefer the `result` frame numbers when we actually got one, since the
+			// SDK reports cumulative totals in that frame.
+			partial.inputTokens = inputTokens || partial.inputTokens;
+			partial.outputTokens = outputTokens || partial.outputTokens;
+			partial.costUsd = resultCostUsd || partial.costUsd;
+			throw new JudgeSubprocessError(`Judge subprocess ended with ${errored}`, partial);
+		}
+
+		const parsed = parseJsonFromResponse<T>(responseText, options.schema);
+		const envelope = parsed as T & JudgeEnvelopeFields;
+
+		return {
+			verdict: envelope.verdict ?? "pass",
+			confidence: typeof envelope.confidence === "number" ? envelope.confidence : 1.0,
+			reasoning: envelope.reasoning ?? envelope.overall_reasoning ?? "",
+			data: parsed,
+			model: resolved.model,
+			effort: resolved.effort,
+			inputTokens,
+			outputTokens,
+			costUsd: resultCostUsd,
+			durationMs: Date.now() - startTime,
+		};
+	} finally {
+		if (timeoutHandle !== null) clearTimeout(timeoutHandle);
 	}
-
-	if (!gotResult) {
-		// Stream ended without a `result` frame at all. SIGKILL, process exit,
-		// or transport close. Partial cost is the best we have.
-		partial.durationMs = Date.now() - startTime;
-		throw new JudgeSubprocessError("Judge subprocess ended before emitting result", partial);
-	}
-
-	if (errored) {
-		partial.durationMs = Date.now() - startTime;
-		// Prefer the `result` frame numbers when we actually got one, since the
-		// SDK reports cumulative totals in that frame.
-		partial.inputTokens = inputTokens || partial.inputTokens;
-		partial.outputTokens = outputTokens || partial.outputTokens;
-		partial.costUsd = resultCostUsd || partial.costUsd;
-		throw new JudgeSubprocessError(`Judge subprocess ended with ${errored}`, partial);
-	}
-
-	const parsed = parseJsonFromResponse<T>(responseText, options.schema);
-	const envelope = parsed as T & JudgeEnvelopeFields;
-
-	return {
-		verdict: envelope.verdict ?? "pass",
-		confidence: typeof envelope.confidence === "number" ? envelope.confidence : 1.0,
-		reasoning: envelope.reasoning ?? envelope.overall_reasoning ?? "",
-		data: parsed,
-		model: resolved.model,
-		effort: resolved.effort,
-		inputTokens,
-		outputTokens,
-		costUsd: resultCostUsd,
-		durationMs: Date.now() - startTime,
-	};
 }
 
 /**

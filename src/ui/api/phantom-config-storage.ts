@@ -8,14 +8,30 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
-import { EvolutionUiConfigSchema, PermissionsConfigSchema } from "../../config/schemas.ts";
+import { loadConfig } from "../../config/loader.ts";
+import { type HelperRole, modelRoleWarnings, resolveModelRole } from "../../config/model-roles.ts";
+import {
+	EffortSchema,
+	EvolutionUiConfigSchema,
+	PermissionsConfigSchema,
+	PhantomConfigSchema,
+} from "../../config/schemas.ts";
+import type { PhantomConfig } from "../../config/types.ts";
 import type {
 	AppliedChange,
 	PhantomConfigForUi,
 	PhantomConfigPaths,
 	PhantomConfigPut,
+	ResolvedRoleUi,
+	ResolvedRolesUi,
+	RoleUi,
 	SectionKey,
 } from "./phantom-config-schemas.ts";
+
+// Schema-derived fallbacks for partially-configured deployments. Sourced from
+// PhantomConfigSchema so the UI defaults can never drift from what a fresh
+// phantom init writes (and so no model id literal lives in this file).
+const SCHEMA_DEFAULTS: PhantomConfig = PhantomConfigSchema.parse({ name: "phantom" });
 
 const DEFAULT_PATHS: PhantomConfigPaths = {
 	phantomYaml: "config/phantom.yaml",
@@ -166,14 +182,43 @@ export function projectToUi(loaded: LoadedConfig): PhantomConfigForUi {
 		webhook: { enabled: Boolean((c.webhook as Record<string, unknown> | undefined)?.enabled) },
 	};
 
+	// Role rows. Unset keys project as null (inherit). An invalid value on
+	// disk (e.g. a typo'd effort) degrades to null so the row renders as
+	// inherit instead of breaking the whole projection.
+	const rawRoles = (p.roles as Record<string, Record<string, unknown>> | undefined) ?? {};
+	const projectRole = (role: string): RoleUi => {
+		const r = rawRoles[role] ?? {};
+		const effort = EffortSchema.safeParse(r.effort);
+		return {
+			model: typeof r.model === "string" && r.model.length > 0 ? r.model : null,
+			effort: effort.success ? effort.data : null,
+			timeout_seconds:
+				typeof r.timeout_seconds === "number" && Number.isInteger(r.timeout_seconds) && r.timeout_seconds > 0
+					? r.timeout_seconds
+					: null,
+		};
+	};
+	// Legacy top-level judge_model surfaces as the judge row's model when that
+	// key is unset, so the operator sees it and the next save moves it into
+	// roles.judge.model.
+	const judge = projectRole("judge");
+	const legacyJudgeModel = typeof p.judge_model === "string" ? p.judge_model : null;
+
 	return {
-		name: typeof p.name === "string" ? p.name : "phantom",
+		name: typeof p.name === "string" ? p.name : SCHEMA_DEFAULTS.name,
 		role: typeof p.role === "string" ? p.role : "swe",
 		public_url: typeof p.public_url === "string" ? p.public_url : null,
 		domain: typeof p.domain === "string" ? p.domain : null,
-		model: typeof p.model === "string" ? p.model : "claude-opus-4-7",
-		judge_model: typeof p.judge_model === "string" ? p.judge_model : null,
-		effort: (typeof p.effort === "string" ? p.effort : "max") as PhantomConfigForUi["effort"],
+		model: typeof p.model === "string" ? p.model : SCHEMA_DEFAULTS.model,
+		roles: {
+			gate: projectRole("gate"),
+			reflector: projectRole("reflector"),
+			judge: { ...judge, model: judge.model ?? legacyJudgeModel },
+			utility: projectRole("utility"),
+		},
+		effort: (EffortSchema.safeParse(p.effort).success
+			? p.effort
+			: SCHEMA_DEFAULTS.effort) as PhantomConfigForUi["effort"],
 		max_budget_usd: typeof p.max_budget_usd === "number" ? p.max_budget_usd : 0,
 		timeout_minutes: typeof p.timeout_minutes === "number" ? p.timeout_minutes : 240,
 		permissions,
@@ -208,13 +253,7 @@ function deepEqual(a: unknown, b: unknown): boolean {
 }
 
 function sectionForTopScalar(field: string): SectionKey {
-	if (
-		field === "model" ||
-		field === "judge_model" ||
-		field === "effort" ||
-		field === "max_budget_usd" ||
-		field === "timeout_minutes"
-	) {
+	if (field === "model" || field === "effort" || field === "max_budget_usd" || field === "timeout_minutes") {
 		return "model_cost";
 	}
 	return "identity";
@@ -235,6 +274,12 @@ export function applyPatch(
 			webhook: { ...current.channels.webhook },
 		},
 		memory: { ...current.memory },
+		roles: {
+			gate: { ...current.roles.gate },
+			reflector: { ...current.roles.reflector },
+			judge: { ...current.roles.judge },
+			utility: { ...current.roles.utility },
+		},
 	};
 	const changes: AppliedChange[] = [];
 
@@ -244,7 +289,6 @@ export function applyPatch(
 		"public_url",
 		"domain",
 		"model",
-		"judge_model",
 		"effort",
 		"max_budget_usd",
 		"timeout_minutes",
@@ -255,6 +299,22 @@ export function applyPatch(
 		if (deepEqual(current[k], next)) continue;
 		changes.push({ section: sectionForTopScalar(k), field: k, previous: current[k], next });
 		(merged as Record<string, unknown>)[k] = next;
+	}
+
+	// One change row per role key, as roles.<role>.<key>, so the audit drawer
+	// shows exactly which dial on which role moved.
+	if (patch.roles) {
+		for (const role of ["gate", "reflector", "judge", "utility"] as const) {
+			const entry = patch.roles[role];
+			if (!entry) continue;
+			for (const key of ["model", "effort", "timeout_seconds"] as const) {
+				const val = entry[key];
+				const prev = current.roles[role][key];
+				if (deepEqual(prev, val)) continue;
+				changes.push({ section: "model_cost", field: `roles.${role}.${key}`, previous: prev, next: val });
+				(merged.roles[role] as Record<string, unknown>)[key] = val;
+			}
+		}
 	}
 
 	if (patch.permissions) {
@@ -317,11 +377,20 @@ export type WritePlan = {
 };
 
 // Project the merged UI shape back into the on-disk file layouts. phantom.yaml
-// gets identity + model + cost + permissions + evolution. channels.yaml keeps
-// secrets and owner ids untouched and only overwrites enabled. memory.yaml
+// gets identity + model + roles + cost + permissions + evolution. channels.yaml
+// keeps secrets and owner ids untouched and only overwrites enabled. memory.yaml
 // preserves collections + embedding dims + context.max_tokens. The cadence
 // overlay mirrors the cadence fields so the running EvolutionCadence picks
 // them up on the next tick.
+//
+// rolesPatch is the `roles` slice of the request body, passed through so the
+// roles write plan only runs when the patch actually carries roles; a patch
+// without it leaves both `roles` and the legacy top-level `judge_model`
+// untouched. Plan, per spec 4.8: start from the role object already in the
+// file (a key the page does not manage survives), write keys shown as set and
+// delete keys shown as inherited (null), drop a role with no keys left, omit
+// `roles` entirely when no role is left, and delete top-level `judge_model`
+// because it has moved into roles.judge.model.
 export function planWrites(
 	previous: LoadedConfig,
 	merged: PhantomConfigForUi,
@@ -330,6 +399,7 @@ export function planWrites(
 	// unused in that case (the caller gates the write on changes), so we
 	// return a minimal object to satisfy the WritePlan shape.
 	memoryBefore: Record<string, unknown> | null,
+	rolesPatch?: PhantomConfigPut["roles"],
 ): WritePlan {
 	const phantom: Record<string, unknown> = { ...previous.phantom };
 	phantom.name = merged.name;
@@ -339,7 +409,6 @@ export function planWrites(
 	phantom.public_url = merged.public_url ? merged.public_url : undefined;
 	phantom.domain = merged.domain ? merged.domain : undefined;
 	phantom.model = merged.model;
-	phantom.judge_model = merged.judge_model ? merged.judge_model : undefined;
 	phantom.effort = merged.effort;
 	phantom.max_budget_usd = merged.max_budget_usd;
 	phantom.timeout_minutes = merged.timeout_minutes;
@@ -349,6 +418,24 @@ export function planWrites(
 		cadence_minutes: merged.evolution.cadence_minutes,
 		demand_trigger_depth: merged.evolution.demand_trigger_depth,
 	};
+
+	if (rolesPatch) {
+		const existingRoles = (previous.phantom.roles as Record<string, Record<string, unknown>> | undefined) ?? {};
+		const nextRoles: Record<string, Record<string, unknown>> = {};
+		for (const role of ["gate", "reflector", "judge", "utility"] as const) {
+			const ui = merged.roles[role];
+			// null marks inherit: the key must be absent from the file. Undefined
+			// assignment (not delete) keeps Biome's noDelete quiet; yaml.stringify
+			// drops undefined values at any depth.
+			const base: Record<string, unknown> = { ...(existingRoles[role] ?? {}) };
+			base.model = ui.model === null ? undefined : ui.model;
+			base.effort = ui.effort === null ? undefined : ui.effort;
+			base.timeout_seconds = ui.timeout_seconds === null ? undefined : ui.timeout_seconds;
+			if (Object.values(base).some((v) => v !== undefined)) nextRoles[role] = base;
+		}
+		phantom.roles = Object.keys(nextRoles).length > 0 ? nextRoles : undefined;
+		phantom.judge_model = undefined;
+	}
 
 	const channels: Record<string, unknown> = { ...previous.channels };
 	for (const ch of ["slack", "telegram", "email", "webhook"] as const) {
@@ -375,4 +462,65 @@ export function planWrites(
 	evolutionMeta.demand_trigger_depth = merged.evolution.demand_trigger_depth;
 
 	return { phantom, channels, memory, evolutionMeta };
+}
+
+function toResolvedRoleUi(config: PhantomConfig, role: HelperRole): ResolvedRoleUi {
+	const resolved = resolveModelRole(config, role);
+	const roleConfig = config.roles?.[role];
+	return {
+		model: resolved.model,
+		effort: resolved.effort,
+		timeout_seconds: resolved.timeoutMs === null ? null : resolved.timeoutMs / 1000,
+		model_from: roleConfig?.model ? "role" : role === "judge" && config.judge_model ? "judge_model" : "main",
+		effort_from: roleConfig?.effort ? "role" : "main",
+	};
+}
+
+// What the page shows as "Effective" must be what the runtime resolves, so
+// this reads phantom.yaml through the real loader, environment overrides
+// included, then runs the same resolver the SDK call sites use. On top of the
+// loader's own warnings, one page-level warning fires when PHANTOM_MODEL or
+// PHANTOM_EFFORT is set: those override what this page saves.
+export function computeResolved(paths: PhantomConfigPaths): { resolved: ResolvedRolesUi; warnings: string[] } {
+	let config: PhantomConfig;
+	try {
+		config = loadConfig(paths.phantomYaml);
+	} catch (err: unknown) {
+		// The file parsed as YAML but fails schema validation (or is missing).
+		// Fall back to schema defaults so the page still renders, and surface
+		// the loader's actionable message as a warning.
+		const msg = err instanceof Error ? err.message : String(err);
+		config = PhantomConfigSchema.parse({ name: "phantom" });
+		return {
+			resolved: {
+				main: { model: config.model, effort: config.effort },
+				gate: toResolvedRoleUi(config, "gate"),
+				reflector: toResolvedRoleUi(config, "reflector"),
+				judge: toResolvedRoleUi(config, "judge"),
+				utility: toResolvedRoleUi(config, "utility"),
+			},
+			warnings: [msg],
+		};
+	}
+
+	const warnings = [...modelRoleWarnings(config)];
+	if (process.env.PHANTOM_MODEL) {
+		warnings.push("PHANTOM_MODEL is set in the environment; it overrides the main model this page saves.");
+	}
+	// loadConfig only honors valid effort values, so only warn when the
+	// override would actually take effect.
+	if (EffortSchema.safeParse(process.env.PHANTOM_EFFORT).success) {
+		warnings.push("PHANTOM_EFFORT is set in the environment; it overrides the main effort this page saves.");
+	}
+
+	return {
+		resolved: {
+			main: { model: config.model, effort: config.effort },
+			gate: toResolvedRoleUi(config, "gate"),
+			reflector: toResolvedRoleUi(config, "reflector"),
+			judge: toResolvedRoleUi(config, "judge"),
+			utility: toResolvedRoleUi(config, "utility"),
+		},
+		warnings,
+	};
 }

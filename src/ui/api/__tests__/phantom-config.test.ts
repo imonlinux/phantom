@@ -574,3 +574,340 @@ describe("phantom-config API", () => {
 		expect(logged.includes("[redacted]")).toBe(true);
 	});
 });
+
+describe("phantom-config roles", () => {
+	// computeResolved reads the real environment via loadConfig. Pin the two
+	// override vars off for the whole block so exact resolved assertions are
+	// deterministic; the dedicated env test below sets them explicitly.
+	let savedEnv: { model?: string; effort?: string };
+
+	beforeEach(() => {
+		savedEnv = { model: process.env.PHANTOM_MODEL, effort: process.env.PHANTOM_EFFORT };
+		process.env.PHANTOM_MODEL = undefined;
+		process.env.PHANTOM_EFFORT = undefined;
+	});
+
+	afterEach(() => {
+		if (savedEnv.model !== undefined) process.env.PHANTOM_MODEL = savedEnv.model;
+		if (savedEnv.effort !== undefined) process.env.PHANTOM_EFFORT = savedEnv.effort;
+	});
+
+	// Roles tests need hand-written YAML so they can lay down roles blocks and
+	// the legacy judge_model key exactly as an operator's file would carry them.
+	function seedYaml(text: string): void {
+		writeFileSync(phantomYamlPath, text, "utf-8");
+	}
+
+	const INHERITED = { model: null, effort: null, timeout_seconds: null };
+
+	function readYaml(): Record<string, unknown> {
+		return parseYaml(readFileSync(phantomYamlPath, "utf-8")) as Record<string, unknown>;
+	}
+
+	test("GET projects unset role keys as null (inherit)", async () => {
+		const res = await handleUiRequest(req("/ui/api/phantom-config"));
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as {
+			config: {
+				roles: Record<string, { model: string | null; effort: string | null; timeout_seconds: number | null }>;
+			};
+		};
+		expect(body.config.roles.gate).toEqual({ model: null, effort: null, timeout_seconds: null });
+		expect(body.config.roles.judge).toEqual({ model: null, effort: null, timeout_seconds: null });
+	});
+
+	test("GET shows resolved roles and warnings", async () => {
+		const res = await handleUiRequest(req("/ui/api/phantom-config"));
+		const body = (await res.json()) as {
+			resolved: {
+				main: { model: string; effort: string };
+				gate: {
+					model: string;
+					effort: string;
+					timeout_seconds: number | null;
+					model_from: string;
+					effort_from: string;
+				};
+				reflector: { timeout_seconds: number | null };
+				judge: { model: string; model_from: string; effort_from: string };
+			};
+			warnings: string[];
+		};
+		expect(body.resolved.main).toEqual({ model: "claude-opus-4-7", effort: "max" });
+		// Helper roles inherit the main model and effort; timeouts come from
+		// the per-role defaults in model-roles.ts.
+		expect(body.resolved.gate).toEqual({
+			model: "claude-opus-4-7",
+			effort: "max",
+			timeout_seconds: 120,
+			model_from: "main",
+			effort_from: "main",
+		});
+		expect(body.resolved.reflector.timeout_seconds).toBe(900);
+		expect(body.resolved.judge.model).toBe("claude-opus-4-7");
+		expect(body.resolved.judge.model_from).toBe("main");
+		expect(Array.isArray(body.warnings)).toBe(true);
+	});
+
+	test("resolved carries role overrides with role provenance", async () => {
+		seedYaml(
+			[
+				"name: phantom",
+				"model: claude-opus-4-7",
+				"effort: max",
+				"roles:",
+				"  gate:",
+				"    model: glm-5.3",
+				"    effort: low",
+				"    timeout_seconds: 30",
+			].join("\n"),
+		);
+		const res = await handleUiRequest(req("/ui/api/phantom-config"));
+		const body = (await res.json()) as { resolved: { gate: Record<string, unknown> } };
+		expect(body.resolved.gate).toEqual({
+			model: "glm-5.3",
+			effort: "low",
+			timeout_seconds: 30,
+			model_from: "role",
+			effort_from: "role",
+		});
+	});
+
+	test("legacy top-level judge_model shows as the judge role model", async () => {
+		seedYaml("name: phantom\nmodel: claude-opus-4-7\neffort: max\njudge_model: claude-sonnet-4-6\n");
+		const res = await handleUiRequest(req("/ui/api/phantom-config"));
+		const body = (await res.json()) as {
+			config: { roles: { judge: { model: string | null } } };
+			resolved: { judge: { model: string; model_from: string } };
+			warnings: string[];
+		};
+		expect(body.config.roles.judge.model).toBe("claude-sonnet-4-6");
+		expect(body.resolved.judge.model).toBe("claude-sonnet-4-6");
+		expect(body.resolved.judge.model_from).toBe("judge_model");
+		// The loader's own deprecation warning flows through to the page.
+		expect(body.warnings.some((w) => w.includes("judge_model is deprecated"))).toBe(true);
+	});
+
+	test("an all-inherit role patch stays absent from the file", async () => {
+		const before = readFileSync(phantomYamlPath, "utf-8");
+		const res = await handleUiRequest(
+			req("/ui/api/phantom-config", {
+				method: "PUT",
+				body: JSON.stringify({ roles: { gate: INHERITED } }),
+			}),
+		);
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as { dirty_keys: string[] };
+		expect(body.dirty_keys).toEqual([]);
+		// Nothing to change, so nothing to write: the file must not grow a
+		// roles block for a role that only says inherit.
+		expect(readFileSync(phantomYamlPath, "utf-8")).toBe(before);
+		expect(readYaml().roles).toBeUndefined();
+	});
+
+	test("a set role is written with one audit row per key", async () => {
+		const res = await handleUiRequest(
+			req("/ui/api/phantom-config", {
+				method: "PUT",
+				body: JSON.stringify({
+					roles: { gate: { model: "glm-5.3", effort: "low", timeout_seconds: 30 } },
+				}),
+			}),
+		);
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as { dirty_keys: string[] };
+		expect(body.dirty_keys).toEqual(["roles.gate.model", "roles.gate.effort", "roles.gate.timeout_seconds"]);
+
+		const yaml = readYaml() as { roles: { gate: Record<string, unknown> } };
+		expect(yaml.roles.gate).toEqual({ model: "glm-5.3", effort: "low", timeout_seconds: 30 });
+
+		const rows = db.query("SELECT field, section FROM settings_audit_log ORDER BY id ASC").all() as Array<{
+			field: string;
+			section: string;
+		}>;
+		expect(rows.map((r) => r.field)).toEqual(["roles.gate.model", "roles.gate.effort", "roles.gate.timeout_seconds"]);
+		expect(rows.every((r) => r.section === "model_cost")).toBe(true);
+	});
+
+	test("clearing a set role removes its keys; an all-inherit roles block is omitted", async () => {
+		seedYaml(
+			[
+				"name: phantom",
+				"model: claude-opus-4-7",
+				"effort: max",
+				"roles:",
+				"  gate:",
+				"    model: glm-5.3",
+				"    effort: low",
+				"  utility:",
+				"    timeout_seconds: 60",
+			].join("\n"),
+		);
+		const res = await handleUiRequest(
+			req("/ui/api/phantom-config", {
+				method: "PUT",
+				body: JSON.stringify({
+					roles: { gate: INHERITED, reflector: INHERITED, judge: INHERITED, utility: INHERITED },
+				}),
+			}),
+		);
+		expect(res.status).toBe(200);
+		// Every role dropped: the roles key disappears from phantom.yaml.
+		expect(readYaml().roles).toBeUndefined();
+		expect(readFileSync(phantomYamlPath, "utf-8")).not.toContain("roles:");
+	});
+
+	test("clearing one role keeps the roles block and its siblings", async () => {
+		seedYaml(
+			[
+				"name: phantom",
+				"model: claude-opus-4-7",
+				"effort: max",
+				"roles:",
+				"  gate:",
+				"    model: glm-5.3",
+				"    effort: low",
+				"  judge:",
+				"    model: glm-5.3",
+				"    effort: high",
+				"    timeout_seconds: 300",
+			].join("\n"),
+		);
+		const res = await handleUiRequest(
+			req("/ui/api/phantom-config", {
+				method: "PUT",
+				body: JSON.stringify({ roles: { gate: INHERITED } }),
+			}),
+		);
+		expect(res.status).toBe(200);
+		const yaml = readYaml() as { roles: { gate?: unknown; judge: Record<string, unknown> } };
+		expect(yaml.roles.gate).toBeUndefined();
+		expect(yaml.roles.judge).toEqual({ model: "glm-5.3", effort: "high", timeout_seconds: 300 });
+	});
+
+	test("a patch without roles leaves roles and judge_model untouched", async () => {
+		seedYaml(
+			[
+				"name: phantom",
+				"model: claude-opus-4-7",
+				"effort: max",
+				"judge_model: claude-sonnet-4-6",
+				"roles:",
+				"  judge:",
+				"    effort: high",
+			].join("\n"),
+		);
+		const res = await handleUiRequest(
+			req("/ui/api/phantom-config", {
+				method: "PUT",
+				body: JSON.stringify({ name: "ghost" }),
+			}),
+		);
+		expect(res.status).toBe(200);
+		const yaml = readYaml() as { name: string; judge_model: string; roles: Record<string, unknown> };
+		expect(yaml.name).toBe("ghost");
+		expect(yaml.judge_model).toBe("claude-sonnet-4-6");
+		expect(yaml.roles).toEqual({ judge: { effort: "high" } });
+	});
+
+	test("a key the page does not manage survives a role save", async () => {
+		seedYaml(
+			[
+				"name: phantom",
+				"model: claude-opus-4-7",
+				"effort: max",
+				"roles:",
+				"  gate:",
+				"    model: glm-5.3",
+				"    effort: low",
+				"    timeout_seconds: 30",
+				"    notes: hand-added",
+			].join("\n"),
+		);
+		const res = await handleUiRequest(
+			req("/ui/api/phantom-config", {
+				method: "PUT",
+				body: JSON.stringify({ roles: { gate: { model: "glm-5.3-air", effort: null, timeout_seconds: null } } }),
+			}),
+		);
+		expect(res.status).toBe(200);
+		const yaml = readYaml() as { roles: { gate: Record<string, unknown> } };
+		expect(yaml.roles.gate).toEqual({ model: "glm-5.3-air", notes: "hand-added" });
+	});
+
+	test("legacy judge_model moves into roles.judge.model on save", async () => {
+		seedYaml("name: phantom\nmodel: claude-opus-4-7\neffort: max\njudge_model: claude-sonnet-4-6\n");
+		const res = await handleUiRequest(
+			req("/ui/api/phantom-config", {
+				method: "PUT",
+				body: JSON.stringify({ roles: { judge: { model: "glm-5.3", effort: null, timeout_seconds: null } } }),
+			}),
+		);
+		expect(res.status).toBe(200);
+		const yaml = readYaml() as { judge_model?: string; roles: { judge: Record<string, unknown> } };
+		expect(yaml.judge_model).toBeUndefined();
+		expect(yaml.roles.judge).toEqual({ model: "glm-5.3" });
+		expect(readFileSync(phantomYamlPath, "utf-8")).not.toContain("judge_model");
+
+		const rows = db
+			.query("SELECT field, previous_value FROM settings_audit_log ORDER BY id DESC LIMIT 1")
+			.all() as Array<{
+			field: string;
+			previous_value: string;
+		}>;
+		expect(rows[0].field).toBe("roles.judge.model");
+		expect(JSON.parse(rows[0].previous_value)).toBe("claude-sonnet-4-6");
+	});
+
+	test("PUT response carries resolved and warnings after the write", async () => {
+		const res = await handleUiRequest(
+			req("/ui/api/phantom-config", {
+				method: "PUT",
+				body: JSON.stringify({ model: "glm-5.3" }),
+			}),
+		);
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as {
+			config: { model: string };
+			resolved: { main: { model: string } };
+			warnings: string[];
+		};
+		expect(body.config.model).toBe("glm-5.3");
+		// Resolved is computed from the file as it now stands on disk.
+		expect(body.resolved.main.model).toBe("glm-5.3");
+		expect(Array.isArray(body.warnings)).toBe(true);
+	});
+
+	test("PHANTOM_MODEL and PHANTOM_EFFORT env overrides surface as warnings", async () => {
+		const prevModel = process.env.PHANTOM_MODEL;
+		const prevEffort = process.env.PHANTOM_EFFORT;
+		process.env.PHANTOM_MODEL = "glm-5.3";
+		process.env.PHANTOM_EFFORT = "high";
+		try {
+			const res = await handleUiRequest(req("/ui/api/phantom-config"));
+			const body = (await res.json()) as { warnings: string[] };
+			expect(body.warnings.some((w) => w.includes("PHANTOM_MODEL"))).toBe(true);
+			expect(body.warnings.some((w) => w.includes("PHANTOM_EFFORT"))).toBe(true);
+		} finally {
+			process.env.PHANTOM_MODEL = prevModel;
+			process.env.PHANTOM_EFFORT = prevEffort;
+		}
+	});
+
+	test("a file that fails schema validation degrades to defaults with a warning", async () => {
+		// roles.gate carries a typo'd key: valid YAML, invalid config. The page
+		// must still render (schema-default resolved) and tell the operator why.
+		seedYaml(
+			["name: phantom", "model: claude-opus-4-7", "effort: max", "roles:", "  gate:", "    effrot: low"].join("\n"),
+		);
+		const res = await handleUiRequest(req("/ui/api/phantom-config"));
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as {
+			resolved: { gate: { model: string; timeout_seconds: number | null } };
+			warnings: string[];
+		};
+		expect(body.warnings.some((w) => w.includes("Invalid config"))).toBe(true);
+		expect(body.resolved.gate.model).toBe("claude-opus-4-7");
+		expect(body.resolved.gate.timeout_seconds).toBe(120);
+	});
+});

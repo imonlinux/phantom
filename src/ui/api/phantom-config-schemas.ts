@@ -7,7 +7,13 @@
 // of the shape here and therefore cannot be written through the UI.
 
 import { z } from "zod";
-import { EvolutionUiConfigSchema, PermissionsConfigSchema, PhantomConfigSchema } from "../../config/schemas.ts";
+import {
+	type EffortLevel,
+	EffortSchema,
+	EvolutionUiConfigSchema,
+	PermissionsConfigSchema,
+	PhantomConfigSchema,
+} from "../../config/schemas.ts";
 
 const ChannelEnabledSchema = z.object({ enabled: z.boolean().default(false) });
 
@@ -32,6 +38,27 @@ const MemoryUiSchema = z
 	})
 	.strict();
 
+// One role row on the Models and cost section. null means inherit: model and
+// effort fall back to the main model and effort, timeout_seconds falls back
+// to the per-role default in src/config/model-roles.ts.
+const RoleUiSchema = z
+	.object({
+		model: z.string().min(1).nullable(),
+		effort: EffortSchema.nullable(),
+		timeout_seconds: z.number().int().positive().nullable(),
+	})
+	.strict();
+export type RoleUi = z.infer<typeof RoleUiSchema>;
+
+const RolesUiSchema = z
+	.object({
+		gate: RoleUiSchema,
+		reflector: RoleUiSchema,
+		judge: RoleUiSchema,
+		utility: RoleUiSchema,
+	})
+	.strict();
+
 // Full UI shape. Drives GET responses and is re-validated after every PUT's
 // deep merge so cross-field invariants (e.g. empty name after a patch) are
 // caught before anything touches disk.
@@ -42,7 +69,7 @@ export const PhantomConfigForUiSchema = z
 		public_url: z.string().url().nullable().optional(),
 		domain: z.string().min(1).nullable().optional(),
 		model: z.string().min(1),
-		judge_model: z.string().min(1).nullable().optional(),
+		roles: RolesUiSchema,
 		effort: PhantomConfigSchema.shape.effort,
 		max_budget_usd: z.number().min(0).max(100_000),
 		timeout_minutes: z.number().int().min(1).max(1440),
@@ -66,7 +93,15 @@ export const PhantomConfigPutSchema = z
 		public_url: z.string().url().nullable().optional(),
 		domain: z.string().min(1).nullable().optional(),
 		model: z.string().min(1).optional(),
-		judge_model: z.string().min(1).nullable().optional(),
+		roles: z
+			.object({
+				gate: RoleUiSchema.optional(),
+				reflector: RoleUiSchema.optional(),
+				judge: RoleUiSchema.optional(),
+				utility: RoleUiSchema.optional(),
+			})
+			.strict()
+			.optional(),
 		effort: PhantomConfigSchema.shape.effort.optional(),
 		max_budget_usd: z.number().min(0).max(100_000).optional(),
 		timeout_minutes: z.number().int().min(1).max(1440).optional(),
@@ -111,6 +146,25 @@ export const PhantomConfigPutSchema = z
 	.strict();
 
 export type PhantomConfigPut = z.infer<typeof PhantomConfigPutSchema>;
+
+// Response-only shapes (GET and PUT responses), never accepted in a PUT body.
+// Computed from the real config loader so what the page shows as "Effective"
+// is what the runtime resolves, environment overrides included.
+export type ResolvedRoleUi = {
+	model: string;
+	effort: EffortLevel;
+	timeout_seconds: number | null;
+	model_from: "role" | "judge_model" | "main";
+	effort_from: "role" | "main";
+};
+
+export type ResolvedRolesUi = {
+	main: { model: string; effort: EffortLevel };
+	gate: ResolvedRoleUi;
+	reflector: ResolvedRoleUi;
+	judge: ResolvedRoleUi;
+	utility: ResolvedRoleUi;
+};
 
 export type SectionKey = "identity" | "model_cost" | "evolution" | "channels" | "memory" | "permissions";
 

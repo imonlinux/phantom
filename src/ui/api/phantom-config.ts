@@ -35,6 +35,7 @@ import {
 } from "./phantom-config-schemas.ts";
 import {
 	applyPatch,
+	computeResolved,
 	loadAllConfig,
 	planWrites,
 	projectToUi,
@@ -176,7 +177,8 @@ function handleGet(deps: PhantomConfigApiDeps, paths: PhantomConfigPaths): Respo
 	const loaded = loadAllConfig(paths);
 	if (!loaded.ok) return errJson(loaded.error, 500);
 	const ui = projectToUi(loaded.value);
-	return json({ config: ui, audit: lastModified(deps.db) });
+	const { resolved, warnings } = computeResolved(paths);
+	return json({ config: ui, resolved, warnings, audit: lastModified(deps.db) });
 }
 
 async function handlePut(req: Request, deps: PhantomConfigApiDeps, paths: PhantomConfigPaths): Promise<Response> {
@@ -202,7 +204,8 @@ async function handlePut(req: Request, deps: PhantomConfigApiDeps, paths: Phanto
 	}
 
 	if (changes.length === 0) {
-		return json({ config: current, dirty_keys: [] });
+		const { resolved, warnings } = computeResolved(paths);
+		return json({ config: current, resolved, warnings, dirty_keys: [] });
 	}
 
 	// Only read memory.yaml when the patch actually touches the memory section.
@@ -216,7 +219,7 @@ async function handlePut(req: Request, deps: PhantomConfigApiDeps, paths: Phanto
 		if (!memRes.ok) return errJson(memRes.error, 500);
 		memorySource = (memRes.value ?? null) as Record<string, unknown> | null;
 	}
-	const plan = planWrites(loaded.value, merged, memorySource);
+	const plan = planWrites(loaded.value, merged, memorySource, parsed.value.roles);
 
 	// Write order: phantom.yaml first (identity, cost, permissions, evolution
 	// mirror). If that succeeds, channels, memory, evolution overlay.
@@ -254,8 +257,11 @@ async function handlePut(req: Request, deps: PhantomConfigApiDeps, paths: Phanto
 	if (!reloaded.ok) return errJson(reloaded.error, 500);
 	const after = projectToUi(reloaded.value);
 
+	const { resolved, warnings } = computeResolved(paths);
 	return json({
 		config: after,
+		resolved,
+		warnings,
 		dirty_keys: changes.map((c) => c.field),
 	});
 }

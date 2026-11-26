@@ -9,22 +9,14 @@ import { join } from "node:path";
 // roles block.
 //
 // Pattern and allowlist come from the model-roles spec, section 6. The
-// three permanent allowlist entries have structural reasons to mention
-// a Claude id: thinking-config.ts branches on Claude families,
-// schemas.ts carries the Anthropic-default model, cli/init.ts prompts
-// the operator for a model id.
-//
-// Temporary entries below are files that still carry literals the
-// rollout deletes or re-sources in a later step. Each names its removal
-// step; when that step lands, remove the entry.
+// allowlist entries have structural reasons to mention a Claude id:
+// thinking-config.ts branches on Claude families, schemas.ts carries
+// the Anthropic-default model, cli/init.ts prompts the operator for a
+// model id.
 
 const PATTERN = /claude-(haiku|sonnet|opus|fable|mythos)-\d/;
 
 const PERMANENT_ALLOWLIST = new Set(["src/agent/thinking-config.ts", "src/config/schemas.ts", "src/cli/init.ts"]);
-
-// Temporary until step 7 sources the phantom-config-storage.ts defaults
-// from the schema.
-const TEMPORARY_ALLOWLIST = new Set(["src/ui/api/phantom-config-storage.ts"]);
 
 function walkTsFiles(dir: string, srcRoot: string): string[] {
 	const entries: string[] = [];
@@ -51,7 +43,7 @@ describe("no hardcoded Claude model ids outside the allowlist", () => {
 		const offenders: string[] = [];
 		for (const file of files) {
 			const rel = `src/${file.slice(srcRoot.length + 1)}`;
-			if (PERMANENT_ALLOWLIST.has(rel) || TEMPORARY_ALLOWLIST.has(rel)) continue;
+			if (PERMANENT_ALLOWLIST.has(rel)) continue;
 			const text = readFileSync(file, "utf-8");
 			if (PATTERN.test(text)) {
 				offenders.push(rel);

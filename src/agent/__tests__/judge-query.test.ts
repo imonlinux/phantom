@@ -60,9 +60,10 @@ mock.module("@anthropic-ai/claude-agent-sdk", () => ({
 }));
 
 // Imported AFTER the mock so judge-query.ts binds the mocked query().
-const { __absorbUsageForTest, buildSystemPrompt, parseJsonFromResponse, runJudgeQuery } =
+const { __absorbUsageForTest, buildJudgeEnv, buildSystemPrompt, parseJsonFromResponse, runJudgeQuery } =
 	require("../judge-query.ts") as {
 		__absorbUsageForTest: typeof import("../judge-query.ts").__absorbUsageForTest;
+		buildJudgeEnv: typeof import("../judge-query.ts").buildJudgeEnv;
 		buildSystemPrompt: typeof import("../judge-query.ts").buildSystemPrompt;
 		parseJsonFromResponse: typeof import("../judge-query.ts").parseJsonFromResponse;
 		runJudgeQuery: typeof import("../judge-query.ts").runJudgeQuery;
@@ -335,5 +336,67 @@ describe("runJudgeQuery role plumbing", () => {
 		} finally {
 			hangUntilAbort = false;
 		}
+	});
+});
+
+describe("buildJudgeEnv", () => {
+	function makeEnvConfig(): PhantomConfig {
+		return {
+			name: "test",
+			model: "m",
+			effort: "high",
+			provider: { type: "anthropic" },
+		} as unknown as PhantomConfig;
+	}
+
+	function withEnv(vars: Record<string, string>, fn: () => void): void {
+		const saved: Record<string, string | undefined> = {};
+		for (const [k, v] of Object.entries(vars)) {
+			saved[k] = process.env[k];
+			process.env[k] = v;
+		}
+		try {
+			fn();
+		} finally {
+			for (const [k, v] of Object.entries(saved)) {
+				if (v === undefined) delete process.env[k];
+				else process.env[k] = v;
+			}
+		}
+	}
+
+	test("passes only CLI needs, proxy/TLS passthroughs, and provider env", () => {
+		withEnv(
+			{
+				PATH: "/bin",
+				HOME: "/home/x",
+				HTTPS_PROXY: "http://proxy:3128",
+				SLACK_BOT_TOKEN: "xoxb-not-a-real-token",
+				PHANTOM_TEST_SECRET: "s3cret",
+			},
+			() => {
+				const env = buildJudgeEnv(makeEnvConfig());
+				expect(env.PATH).toBe("/bin");
+				expect(env.HOME).toBe("/home/x");
+				expect(env.HTTPS_PROXY).toBe("http://proxy:3128");
+				expect("SLACK_BOT_TOKEN" in env).toBe(false);
+				expect("PHANTOM_TEST_SECRET" in env).toBe(false);
+			},
+		);
+	});
+
+	test("provider env overlays the passthrough set", () => {
+		withEnv({ ANTHROPIC_API_KEY: "provider-token" }, () => {
+			const env = buildJudgeEnv(makeEnvConfig());
+			expect(env.ANTHROPIC_AUTH_TOKEN).toBe("provider-token");
+			expect(env.ANTHROPIC_API_KEY).toBe("provider-token");
+		});
+	});
+
+	test("PHANTOM_JUDGE_INHERIT_ENV=1 restores the full environment", () => {
+		withEnv({ PHANTOM_JUDGE_INHERIT_ENV: "1", PHANTOM_TEST_SECRET: "s3cret" }, () => {
+			const env = buildJudgeEnv(makeEnvConfig());
+			expect(env.PHANTOM_TEST_SECRET).toBe("s3cret");
+		});
 	});
 });

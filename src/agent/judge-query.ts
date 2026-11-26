@@ -104,6 +104,47 @@ function judgeScratchDir(): string {
 	return dir;
 }
 
+// Spec 4.5 / section 8 commit 5: judge subprocesses run with a minimal
+// environment. The main agent's env carries channel tokens and service
+// credentials that a stateless evaluator has no reason to receive. Pass
+// only what the CLI needs, the proxy/TLS passthroughs, and the provider
+// auth block (which is how auth, base URL and model mappings still flow
+// through the same provider as the main agent). Setting
+// PHANTOM_JUDGE_INHERIT_ENV=1 restores the full environment for debugging.
+export function buildJudgeEnv(config: PhantomConfig): Record<string, string> {
+	if (process.env.PHANTOM_JUDGE_INHERIT_ENV === "1") {
+		const inherited: Record<string, string> = {};
+		for (const [key, value] of Object.entries(process.env)) {
+			if (value !== undefined) inherited[key] = value;
+		}
+		return { ...inherited, ...buildProviderEnv(config) };
+	}
+
+	const env: Record<string, string> = {};
+	const passthrough = [
+		"PATH",
+		"HOME",
+		"LANG",
+		"LC_ALL",
+		"TERM",
+		"TMPDIR",
+		"HTTP_PROXY",
+		"http_proxy",
+		"HTTPS_PROXY",
+		"https_proxy",
+		"NO_PROXY",
+		"no_proxy",
+		"SSL_CERT_FILE",
+		"SSL_CERT_DIR",
+		"NODE_EXTRA_CA_CERTS",
+	];
+	for (const key of passthrough) {
+		const value = process.env[key];
+		if (value !== undefined) env[key] = value;
+	}
+	return { ...env, ...buildProviderEnv(config) };
+}
+
 /**
  * Parse and validate a JSON response returned by a judge subprocess.
  *
@@ -174,12 +215,6 @@ export async function runJudgeQuery<T>(
 	const schemaJson = z.toJSONSchema(options.schema);
 	const judgePrompt = buildJudgePrompt(options.systemPrompt, schemaJson);
 
-	// Judges must flow through the same provider as the main agent so that
-	// auth, base URL, model mappings, and beta headers are consistent. Without
-	// this, a Z.AI deployment would silently route judges back to Anthropic
-	// whenever ANTHROPIC_API_KEY happened to be set in the shell.
-	const providerEnv = buildProviderEnv(config);
-
 	const systemPrompt = buildSystemPrompt(judgePrompt, options.omitPreset === true);
 
 	// Spec 4.5: wall-clock bound on the judge call. On abort the helper
@@ -207,7 +242,7 @@ export async function runJudgeQuery<T>(
 			tools: [],
 			cwd: judgeScratchDir(),
 			abortController: controller,
-			env: { ...process.env, ...providerEnv },
+			env: buildJudgeEnv(config),
 		},
 	});
 

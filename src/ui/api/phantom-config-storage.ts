@@ -154,6 +154,20 @@ export function providerTypeOf(loaded: LoadedConfig): string | null {
 	return typeof t === "string" && t.length > 0 ? t : null;
 }
 
+// The reflection toggle of record lives at config/evolution.yaml:
+// reflection.enabled, next to the paths block the engine actually reads.
+// The engine's setReflectionEnabled applies that exact file, so the UI reads
+// the flag from here instead of the phantom.yaml mirror (spec 4.11 defect 1).
+// A missing file or key falls back to "auto", the schema default; an
+// unparseable value degrades to "auto" rather than failing the projection.
+export function readReflectionEnabled(): "auto" | "always" | "never" {
+	const res = readYamlFile("config/evolution.yaml");
+	if (!res.ok) return "auto";
+	const reflection = (res.value.reflection as Record<string, unknown> | undefined) ?? {};
+	const raw = reflection.enabled;
+	return raw === "always" || raw === "never" ? raw : "auto";
+}
+
 // Build the UI-facing shape from the three source files. Defaults are applied
 // at this layer so partially-configured deployments (e.g. no channels.yaml)
 // still render a complete form.
@@ -179,8 +193,10 @@ export function projectToUi(loaded: LoadedConfig): PhantomConfigForUi {
 			: typeof evMeta.demandTriggerDepth === "number"
 				? evMeta.demandTriggerDepth
 				: null;
+	// reflection_enabled is NOT read from the phantom.yaml mirror: its file
+	// of record is config/evolution.yaml (see readReflectionEnabled).
 	const evolution = {
-		reflection_enabled: evYaml.reflection_enabled,
+		reflection_enabled: readReflectionEnabled(),
 		cadence_minutes: cadenceOverlay ?? evYaml.cadence_minutes,
 		demand_trigger_depth: depthOverlay ?? evYaml.demand_trigger_depth,
 	};
@@ -424,8 +440,11 @@ export function planWrites(
 	phantom.max_budget_usd = merged.max_budget_usd;
 	phantom.timeout_minutes = merged.timeout_minutes;
 	phantom.permissions = merged.permissions;
+	// reflection_enabled is deliberately absent from the phantom.yaml mirror:
+	// its file of record is config/evolution.yaml:reflection.enabled, which
+	// the handler writes separately. Replacing the block wholesale also drops
+	// any stale mirrored key left behind by older writes.
 	phantom.evolution = {
-		reflection_enabled: merged.evolution.reflection_enabled,
 		cadence_minutes: merged.evolution.cadence_minutes,
 		demand_trigger_depth: merged.evolution.demand_trigger_depth,
 	};

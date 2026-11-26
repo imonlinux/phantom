@@ -12,8 +12,10 @@ import { join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { MIGRATIONS } from "../../../db/schema.ts";
 import {
+	clearConfigApplierForTests,
 	clearPhantomConfigPathsForTests,
 	handleUiRequest,
+	setConfigApplier,
 	setDashboardDb,
 	setPhantomConfigPaths,
 	setPublicDir,
@@ -127,6 +129,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	clearConfigApplierForTests();
 	clearPhantomConfigPathsForTests();
 	db.close();
 	revokeAllSessions();
@@ -387,6 +390,79 @@ describe("phantom-config API", () => {
 
 		const yamlAfter = parseYaml(readFileSync(phantomYamlPath, "utf-8")) as { evolution: { cadence_minutes: number } };
 		expect(yamlAfter.evolution.cadence_minutes).toBe(45);
+	});
+
+	test("PUT evolution.reflection_enabled writes config/evolution.yaml and preserves the rest of that file", async () => {
+		// The reflection flag's file of record is config/evolution.yaml, which
+		// the engine also owns (paths block etc). A save must rewrite only the
+		// one key on top of the current file, never replace the file wholesale.
+		const evolutionYamlRealPath = resolve("config/evolution.yaml");
+		writeFileSync(
+			evolutionYamlRealPath,
+			[
+				"reflection:",
+				'  enabled: "always"',
+				"  thresholds:",
+				"    min_messages: 2",
+				"paths:",
+				"  config_dir: ./phantom-config",
+			].join("\n"),
+			"utf-8",
+		);
+		const res = await handleUiRequest(
+			req("/ui/api/phantom-config", {
+				method: "PUT",
+				body: JSON.stringify({ evolution: { reflection_enabled: "never" } }),
+			}),
+		);
+		expect(res.status).toBe(200);
+		const evAfter = parseYaml(readFileSync(evolutionYamlRealPath, "utf-8")) as {
+			reflection: { enabled: string; thresholds?: { min_messages: number } };
+			paths?: { config_dir: string };
+		};
+		expect(evAfter.reflection.enabled).toBe("never");
+		// Engine-owned sibling keys survive the targeted rewrite.
+		expect(evAfter.reflection.thresholds?.min_messages).toBe(2);
+		expect(evAfter.paths?.config_dir).toBe("./phantom-config");
+		// The phantom.yaml mirror carries only the cadence knobs; the flag
+		// must not reappear there (spec 4.11 defect 1).
+		const phantomAfter = parseYaml(readFileSync(phantomYamlPath, "utf-8")) as { evolution: Record<string, unknown> };
+		expect(phantomAfter.evolution.reflection_enabled).toBeUndefined();
+	});
+
+	test("applyLive receives the unique changed sections and its warnings join the response", async () => {
+		const calls: string[][] = [];
+		setConfigApplier((sections) => {
+			calls.push(sections);
+			return ["live applied"];
+		});
+		const res = await handleUiRequest(
+			req("/ui/api/phantom-config", {
+				method: "PUT",
+				body: JSON.stringify({ evolution: { reflection_enabled: "always", cadence_minutes: 60 } }),
+			}),
+		);
+		expect(res.status).toBe(200);
+		// Two evolution fields in one save yield exactly one applier call with
+		// one deduplicated section entry.
+		expect(calls).toEqual([["evolution"]]);
+		const body = (await res.json()) as { warnings: string[] };
+		expect(body.warnings).toContain("live applied");
+	});
+
+	test("GET reads reflection_enabled from config/evolution.yaml with an auto fallback", async () => {
+		const evolutionYamlRealPath = resolve("config/evolution.yaml");
+		writeFileSync(evolutionYamlRealPath, ["reflection:", '  enabled: "never"'].join("\n"), "utf-8");
+		const res = await handleUiRequest(req("/ui/api/phantom-config"));
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as { config: { evolution: { reflection_enabled: string } } };
+		expect(body.config.evolution.reflection_enabled).toBe("never");
+
+		// No file at all: the projection falls back to "auto".
+		rmSync(evolutionYamlRealPath);
+		const res2 = await handleUiRequest(req("/ui/api/phantom-config"));
+		const body2 = (await res2.json()) as { config: { evolution: { reflection_enabled: string } } };
+		expect(body2.config.evolution.reflection_enabled).toBe("auto");
 	});
 
 	test("PUT channels.slack.enabled=false writes channels.yaml and preserves secrets", async () => {

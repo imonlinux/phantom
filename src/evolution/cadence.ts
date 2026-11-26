@@ -63,7 +63,7 @@ export class EvolutionCadence {
 		private readonly engine: EvolutionEngine,
 		private readonly queue: EvolutionQueue,
 		private readonly evolutionConfig: EvolutionConfig,
-		private readonly cadenceConfig: CadenceConfig,
+		private cadenceConfig: CadenceConfig,
 	) {}
 
 	start(): void {
@@ -84,6 +84,23 @@ export class EvolutionCadence {
 
 	getCadenceConfig(): CadenceConfig {
 		return this.cadenceConfig;
+	}
+
+	/**
+	 * Swap in a new cadence config live. Replaces the reference (unlike the
+	 * engine's in-place reflection mutation, nothing else holds this object).
+	 * If a cron tick is pending, it is cleared and rescheduled with the new
+	 * interval. A drain already in flight is not interrupted: its onCronTick
+	 * finally block is the sole rescheduler while this.timer is null, and it
+	 * reads the new config when it fires.
+	 */
+	setCadenceConfig(next: CadenceConfig): void {
+		this.cadenceConfig = next;
+		if (this.running && !this.stopped && this.timer) {
+			clearTimeout(this.timer);
+			this.timer = null;
+			this.scheduleNextTick();
+		}
 	}
 
 	/**
@@ -128,6 +145,10 @@ export class EvolutionCadence {
 	}
 
 	private async onCronTick(): Promise<void> {
+		// Null the timer before awaiting: while the drain runs, this.timer is
+		// null so setCadenceConfig() sees the tick as in flight and leaves
+		// rescheduling to this method's finally block (no double tick).
+		this.timer = null;
 		try {
 			await this.drainAndProcess("cron");
 		} finally {

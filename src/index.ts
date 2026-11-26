@@ -41,6 +41,7 @@ import { closeDatabase, getDatabase } from "./db/connection.ts";
 import { runMigrations } from "./db/migrate.ts";
 import { createEmailToolServer } from "./email/tool.ts";
 import { EvolutionCadence, loadCadenceConfig } from "./evolution/cadence.ts";
+import { loadEvolutionConfig } from "./evolution/config.ts";
 import { EvolutionEngine } from "./evolution/engine.ts";
 import { EvolutionQueue } from "./evolution/queue.ts";
 import type { SessionSummary } from "./evolution/types.ts";
@@ -66,6 +67,7 @@ import { setLoginPageAgentName } from "./ui/login-page.ts";
 import { closePreviewResources, createPreviewToolServer, getOrCreatePreviewContext } from "./ui/preview.ts";
 import {
 	setBootstrapDb,
+	setConfigApplier,
 	setDashboardDb,
 	setEvolutionEngine,
 	setEvolutionQueue,
@@ -134,6 +136,14 @@ async function main(): Promise<void> {
 	// Evolution judges run through the same Agent SDK subprocess as the main
 	// agent, which means a single auth path and a single provider switch.
 	const runtime = new AgentRuntime(config, db);
+	// One-instance invariant: loadConfig() runs exactly once and the object is
+	// shared by reference with the evolution engine and every other consumer.
+	// applyLiveConfig() mutates this instance in place; if a future change
+	// ever copies the object, live config applies would silently strand every
+	// other holder on stale values, so fail loudly at boot instead.
+	if (runtime.getPhantomConfig() !== config) {
+		throw new Error("AgentRuntime must hold the exact config instance returned by loadConfig()");
+	}
 
 	let evolution: EvolutionEngine | null = null;
 	let evolutionCadence: EvolutionCadence | null = null;
@@ -168,6 +178,24 @@ async function main(): Promise<void> {
 		console.log(
 			`[evolution] Cadence started (cadence=${cadenceConfig.cadenceMinutes}min, demand_trigger=${cadenceConfig.demandTriggerDepth})`,
 		);
+		// Dashboard saves apply live: re-read the files the handler just wrote
+		// and push the values into the runtime, engine and cadence. Sections
+		// that only exist as boot-time state (channels) come back as warnings
+		// instead of silently doing nothing.
+		setConfigApplier((sections: string[]) => {
+			const warnings: string[] = [];
+			if (sections.includes("model_cost") || sections.includes("permissions")) {
+				runtime.applyLiveConfig(loadConfig());
+			}
+			if (sections.includes("evolution")) {
+				engine.setReflectionEnabled(loadEvolutionConfig().reflection?.enabled ?? "auto");
+				evolutionCadence?.setCadenceConfig(loadCadenceConfig(engine.getEvolutionConfig()));
+			}
+			if (sections.includes("channels")) {
+				warnings.push("Channel enabled flags are read at startup; restart to apply channel changes.");
+			}
+			return warnings;
+		});
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
 		console.warn(`[evolution] Failed to initialize: ${msg}. Running without self-evolution.`);

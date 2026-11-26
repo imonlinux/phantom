@@ -89,6 +89,27 @@ export class AgentRuntime {
 		return this.config;
 	}
 
+	/**
+	 * Copy the fields that are read at use time from a freshly loaded config
+	 * into the runtime's own config object, mutating it in place.
+	 *
+	 * One-instance invariant: loadConfig() is called exactly once in
+	 * src/index.ts and the resulting object is handed by reference to this
+	 * class, the evolution engine, and every other consumer. Nobody replaces
+	 * the object, so a live apply only needs to copy the use-time fields here
+	 * and every reference-holder sees the change. Replacing the object instead
+	 * of mutating it would silently strand every other holder on stale values.
+	 */
+	applyLiveConfig(next: PhantomConfig): void {
+		this.config.model = next.model;
+		this.config.effort = next.effort;
+		this.config.roles = next.roles;
+		this.config.judge_model = next.judge_model;
+		this.config.max_budget_usd = next.max_budget_usd;
+		this.config.timeout_minutes = next.timeout_minutes;
+		this.config.permissions = next.permissions;
+	}
+
 	isSessionBusy(channelId: string, conversationId: string): boolean {
 		return this.activeSessions.has(`${channelId}:${conversationId}`);
 	}

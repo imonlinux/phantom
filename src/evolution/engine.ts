@@ -98,6 +98,26 @@ export class EvolutionEngine {
 		this.onConfigApplied = callback;
 	}
 
+	/**
+	 * Apply a new reflection.enabled setting live. Mutates this.config in
+	 * place (never replaces the EvolutionConfig object): the cadence holds
+	 * the same object by reference via engine.getEvolutionConfig(), so a
+	 * wholesale replacement would strand it on the old flag.
+	 */
+	setReflectionEnabled(setting: "auto" | "always" | "never"): void {
+		if (this.config.reflection) {
+			this.config.reflection.enabled = setting;
+		} else {
+			this.config.reflection = { enabled: setting };
+		}
+		this.reflectionEnabled = this.resolveReflectionMode();
+		if (this.reflectionEnabled) {
+			console.log("[evolution] reflection subprocess enabled");
+		} else {
+			console.log("[evolution] reflection subprocess disabled (config override or no auth detected)");
+		}
+	}
+
 	private resolveReflectionMode(): boolean {
 		const setting = this.config.reflection?.enabled ?? "auto";
 		if (setting === "never") return false;

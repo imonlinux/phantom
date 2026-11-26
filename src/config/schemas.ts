@@ -49,11 +49,12 @@ export const PermissionsConfigSchema = z
 	})
 	.default({});
 
-// Operator-tunable evolution cadence. `reflection_enabled` mirrors the enum at
-// `config/evolution.yaml:reflection.enabled`; the two other knobs mirror the
-// runtime overlay at `phantom-config/meta/evolution.json`. The phantom-config
-// endpoint writes both files; the running cadence and reflection flags only
-// pick up new values on restart.
+// Operator-tunable evolution cadence. This is the UI projection shape: the
+// reflection enum's file of record is `config/evolution.yaml:reflection.enabled`
+// and the two other knobs mirror the runtime overlay at
+// `phantom-config/meta/evolution.json`. The phantom-config endpoint writes
+// those files and the live applier (setReflectionEnabled / setCadenceConfig)
+// pushes new values into the running engine and cadence without a restart.
 export const EvolutionUiConfigSchema = z
 	.object({
 		reflection_enabled: z.enum(["auto", "always", "never"]).default("auto"),

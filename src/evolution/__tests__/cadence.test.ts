@@ -5,12 +5,12 @@ import { MIGRATIONS } from "../../db/schema.ts";
 import { processBatch } from "../batch-processor.ts";
 import { DEFAULT_CADENCE_CONFIG, EvolutionCadence, loadCadenceConfig } from "../cadence.ts";
 import type { EvolutionConfig } from "../config.ts";
+import { __setContrastJudgeForTest } from "../contrast-judge.ts";
 import { EvolutionEngine } from "../engine.ts";
 import type { GateDecision } from "../gate-types.ts";
 import type { QueuedSession } from "../queue.ts";
 import { EvolutionQueue } from "../queue.ts";
 import { type QueryRunner, __setReflectionRunnerForTest, runReflectionSubprocess } from "../reflection-subprocess.ts";
-import { __setContrastJudgeForTest } from "../contrast-judge.ts";
 import type { ReflectionSubprocessResult, SessionSummary } from "../types.ts";
 
 // Phase 3 cadence + batch processor tests. The batch processor now runs the
@@ -400,6 +400,92 @@ describe("EvolutionCadence", () => {
 			queue.enqueue(makeSummary({ session_id: "cron-1" }), DECISION);
 			await new Promise((r) => setTimeout(r, 40));
 			expect(queue.depth()).toBe(0);
+		} finally {
+			cadence.stop();
+		}
+	});
+
+	test("setCadenceConfig reschedules a pending tick with the new interval", async () => {
+		const config = setupEnv();
+		const db = newDb();
+		const queue = new EvolutionQueue(db);
+		const engine = fakeEngine({});
+		const next = { cadenceMinutes: 1 / 60_000, demandTriggerDepth: 999 };
+		const cadence = new EvolutionCadence(engine, queue, config, {
+			cadenceMinutes: 1_000_000,
+			demandTriggerDepth: 999,
+		});
+		cadence.start();
+		try {
+			queue.enqueue(makeSummary({ session_id: "re-1" }), DECISION);
+			await new Promise((r) => setTimeout(r, 40));
+			// The original million-minute cadence has not fired yet.
+			expect(queue.depth()).toBe(1);
+			cadence.setCadenceConfig(next);
+			expect(cadence.getCadenceConfig()).toBe(next);
+			await new Promise((r) => setTimeout(r, 60));
+			// The pending tick was cleared and rescheduled with the new
+			// interval, so the queued row drains without a restart.
+			expect(queue.depth()).toBe(0);
+		} finally {
+			cadence.stop();
+		}
+	});
+
+	test("setCadenceConfig during a drain leaves it alone and does not double-schedule", async () => {
+		const config = setupEnv();
+		const db = newDb();
+		const queue = new EvolutionQueue(db);
+		// Count ticks (drainAll runs once per cron tick, even on an empty
+		// queue) so a second timer chain cannot hide.
+		const realDrainAll = queue.drainAll.bind(queue);
+		let drainAllCalls = 0;
+		(queue as unknown as { drainAll: () => QueuedSession[] }).drainAll = () => {
+			drainAllCalls += 1;
+			return realDrainAll();
+		};
+		let runs = 0;
+		const engine = fakeEngine({
+			onDrain: async () => {
+				runs += 1;
+				await new Promise((r) => setTimeout(r, 120));
+				return okResult();
+			},
+		});
+		const cadence = new EvolutionCadence(engine, queue, config, {
+			cadenceMinutes: 40 / 60_000,
+			demandTriggerDepth: 999,
+		});
+		cadence.start();
+		try {
+			queue.enqueue(makeSummary({ session_id: "mid-1" }), DECISION);
+			await new Promise((r) => setTimeout(r, 60));
+			// First cron tick is in flight.
+			expect(runs).toBe(1);
+			// Swap the config mid-drain. While this.timer is null (tick in
+			// flight) the swap must not reschedule; the in-flight tick's
+			// finally block is the sole rescheduler.
+			cadence.setCadenceConfig({ cadenceMinutes: 40 / 60_000, demandTriggerDepth: 999 });
+			await new Promise((r) => setTimeout(r, 150));
+			expect(runs).toBe(1); // the in-flight drain was left alone
+
+			// The chain continues with the new config: the next enqueued row
+			// drains on a later tick.
+			queue.enqueue(makeSummary({ session_id: "mid-2" }), DECISION);
+			// Wait tick (40ms) + drain (120ms) + disposition marking margin.
+			// depth() only reaches 0 after processBatch marks the rows,
+			// which happens after runDrainPipeline returns.
+			await new Promise((r) => setTimeout(r, 250));
+			expect(queue.depth()).toBe(0);
+			expect(runs).toBe(2);
+
+			// Exactly one timer chain exists: stop() clears this.timer, so if
+			// a second chain had been created by a buggy double reschedule,
+			// its stale timer would keep firing after stop.
+			cadence.stop();
+			const afterStop = drainAllCalls;
+			await new Promise((r) => setTimeout(r, 250));
+			expect(drainAllCalls).toBe(afterStop);
 		} finally {
 			cadence.stop();
 		}

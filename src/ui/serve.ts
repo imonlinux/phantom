@@ -133,6 +133,20 @@ export function clearPluginsApiOverridesForTests(): void {
 	pluginsApiOverrides = {};
 }
 
+// Live config applier for /ui/api/phantom-config. Production wiring supplies
+// this from src/index.ts where the runtime, evolution engine and cadence are
+// in scope, so a settings save reaches the running process without a restart.
+type ConfigApplier = (sections: string[]) => string[];
+let configApplier: ConfigApplier | null = null;
+
+export function setConfigApplier(fn: ConfigApplier): void {
+	configApplier = fn;
+}
+
+export function clearConfigApplierForTests(): void {
+	configApplier = null;
+}
+
 export function setSecretSavedCallback(fn: SecretSavedCallback): void {
 	onSecretSaved = fn;
 }
@@ -325,6 +339,7 @@ export async function handleUiRequest(req: Request): Promise<Response> {
 		const apiResponse = await handlePhantomConfigApi(req, url, {
 			db: dashboardDb,
 			paths: phantomConfigPaths,
+			applyLive: configApplier ?? undefined,
 		});
 		if (apiResponse) return apiResponse;
 	}

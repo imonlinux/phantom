@@ -1,7 +1,11 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { AgentRuntime } from "../../agent/runtime.ts";
+import type { PhantomConfig } from "../../config/types.ts";
+import { MIGRATIONS } from "../../db/schema.ts";
 import { EvolutionEngine } from "../engine.ts";
-import { type QueryRunner, __setReflectionRunnerForTest } from "../reflection-subprocess.ts";
+import { type QueryRunner, type SpawnQueryInput, __setReflectionRunnerForTest } from "../reflection-subprocess.ts";
 import type { SessionSummary } from "../types.ts";
 
 // Phase 3 engine tests. The engine no longer owns the heuristic pipeline;
@@ -275,6 +279,7 @@ describe("EvolutionEngine", () => {
 			session_summary: makeSession({ session_id: "s1", session_key: "cli:disabled" }),
 			enqueued_at: "2026-04-14T10:00:00Z",
 			retry_count: 0,
+			consecutive_timeouts: 0,
 		};
 		const result = await engine.runDrainPipeline([queued]);
 
@@ -288,5 +293,93 @@ describe("EvolutionEngine", () => {
 		const metrics = JSON.parse(readFileSync(`${TEST_DIR}/phantom-config/meta/metrics.json`, "utf-8"));
 		expect(metrics.reflection_stats.drains).toBe(1);
 		expect(metrics.reflection_stats.status_skip).toBe(1);
+	});
+
+	test("setReflectionEnabled flips the flag, logs and updates the shared config", () => {
+		const engine = new EvolutionEngine(CONFIG_PATH);
+		// Fixture config/evolution.yaml carries enabled:"always".
+		expect(engine.usesLLMJudges()).toBe(true);
+
+		const logs: string[] = [];
+		const originalLog = console.log;
+		console.log = (msg: unknown) => logs.push(String(msg));
+		try {
+			engine.setReflectionEnabled("never");
+		} finally {
+			console.log = originalLog;
+		}
+		expect(engine.usesLLMJudges()).toBe(false);
+		expect(logs.some((l) => l.includes("reflection subprocess disabled"))).toBe(true);
+
+		// The shared EvolutionConfig object (the cadence holds it by
+		// reference) must carry the new value, not a replaced copy.
+		expect(engine.getEvolutionConfig().reflection?.enabled).toBe("never");
+
+		console.log = (msg: unknown) => logs.push(String(msg));
+		try {
+			engine.setReflectionEnabled("always");
+		} finally {
+			console.log = originalLog;
+		}
+		expect(engine.usesLLMJudges()).toBe(true);
+		expect(logs.some((l) => l.includes("reflection subprocess enabled"))).toBe(true);
+	});
+
+	test("after applyLiveConfig on the runtime, the engine hands the reflector that same config instance", async () => {
+		const db = new Database(":memory:");
+		for (const sql of MIGRATIONS) db.run(sql);
+		const config = {
+			name: "test",
+			model: "base-model",
+			effort: "medium",
+			provider: { type: "anthropic" },
+		} as unknown as PhantomConfig;
+		const runtime = new AgentRuntime(config, db);
+		const engine = new EvolutionEngine(CONFIG_PATH, runtime);
+
+		// Captured through an array: assigning a nullable variable inside a
+		// closure leaves control-flow analysis believing it is still null at
+		// the assert site, which misnarrows every later read to never.
+		const handedToReflector: Array<PhantomConfig | null> = [];
+		const capturingRunner: QueryRunner = async (input: SpawnQueryInput) => {
+			handedToReflector.push(input.phantomConfig);
+			return {
+				responseText: '{"status":"ok","changes":[]}',
+				costUsd: 0.001,
+				inputTokens: 0,
+				outputTokens: 0,
+				timedOut: false,
+				sigkilled: false,
+				error: null,
+			};
+		};
+		__setReflectionRunnerForTest(capturingRunner);
+
+		// Simulates what the settings applier does: a fresh loadConfig() is
+		// applied onto the runtime's shared instance, then the next drain
+		// must see the same object with the new values.
+		runtime.applyLiveConfig({
+			name: "test",
+			model: "next-model",
+			effort: "high",
+			provider: { type: "anthropic" },
+		} as unknown as PhantomConfig);
+
+		const queued = {
+			id: 1,
+			session_id: "s-live",
+			session_key: "cli:live",
+			gate_decision: { fire: true, source: "failsafe" as const, reason: "test", haiku_cost_usd: 0 },
+			session_summary: makeSession({ session_id: "s-live", session_key: "cli:live" }),
+			enqueued_at: "2026-04-14T10:00:00Z",
+			retry_count: 0,
+			consecutive_timeouts: 0,
+		};
+		await engine.runDrainPipeline([queued]);
+
+		expect(handedToReflector.length).toBe(1);
+		expect(handedToReflector[0]).toBe(config);
+		expect(handedToReflector[0]?.model).toBe("next-model");
+		expect(handedToReflector[0]?.effort).toBe("high");
 	});
 });

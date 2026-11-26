@@ -1,9 +1,12 @@
 // Maps the operator-configured permissions block from phantom.yaml onto the
 // Agent SDK query() option shape. Previously the runtime hardcoded
 // permissionMode = "bypassPermissions"; this helper routes the dashboard
-// Settings -> Permissions selection into every query() call so saves from
-// /ui/dashboard/#/settings actually change agent behavior on the next
-// message instead of silently updating yaml.
+// Settings -> Permissions selection into every query() call. The runtime
+// reads config.permissions through permissionOptionsFromConfig on each
+// query, so a save reaches behavior as soon as applyLiveConfig copies the
+// permissions block into the runtime's shared config instance (wired from
+// src/index.ts via setConfigApplier); without that wiring, or for a
+// deployment that never applies live, values land on restart instead.
 
 import type { PhantomConfig } from "../config/types.ts";
 

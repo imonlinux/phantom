@@ -56,6 +56,11 @@ export type PhantomConfigApiDeps = {
 	// failure without a real readonly filesystem. Production wiring leaves
 	// this undefined so writeAtomic uses fs.renameSync.
 	renameImpl?: (from: string, to: string) => void;
+	// Supplied by src/index.ts (setConfigApplier) so saves reach the live
+	// runtime, engine and cadence without a restart. Receives the unique
+	// sections that changed, returns human-readable warnings that join the
+	// resolved-config warnings in the response.
+	applyLive?: (sections: string[]) => string[];
 };
 
 function json(body: unknown, init?: ResponseInit): Response {
@@ -262,7 +267,33 @@ async function handlePut(req: Request, deps: PhantomConfigApiDeps, paths: Phanto
 		if (!res.ok) return errJson(res.error, 500);
 	}
 
+	// The reflection flag's file of record is config/evolution.yaml, not the
+	// phantom.yaml mirror (spec 4.11 defect 1). Rewrite only that one key on
+	// top of the current file so the paths block and every other key the
+	// engine owns survive untouched.
+	const reflectionChanged = changes.some(
+		(c) => c.section === "evolution" && c.field === "evolution.reflection_enabled",
+	);
+	if (reflectionChanged) {
+		const raw = readYamlFile("config/evolution.yaml");
+		if (!raw.ok) return errJson(raw.error, 500);
+		raw.value.reflection = {
+			...(raw.value.reflection as Record<string, unknown> | undefined),
+			enabled: merged.evolution.reflection_enabled,
+		};
+		const res = writeAtomic("config/evolution.yaml", stringifyYaml(raw.value, { lineWidth: 120 }), deps.renameImpl);
+		if (!res.ok) return errJson(res.error, 500);
+	}
+
 	recordAuditRows(deps.db, changes, "user");
+
+	// All writes succeeded: push the new values into the live runtime, engine
+	// and cadence. The applier re-reads the files just written, so what lands
+	// in memory is exactly what is on disk.
+	let liveWarnings: string[] = [];
+	if (deps.applyLive) {
+		liveWarnings = deps.applyLive([...new Set(changes.map((c) => c.section))]);
+	}
 
 	// Re-project from disk so the returned config reflects whatever coercion
 	// Zod applied (trimming, defaults).
@@ -274,7 +305,7 @@ async function handlePut(req: Request, deps: PhantomConfigApiDeps, paths: Phanto
 	return json({
 		config: after,
 		resolved,
-		warnings,
+		warnings: [...warnings, ...liveWarnings],
 		provider_type: providerTypeOf(reloaded.value),
 		dirty_keys: changes.map((c) => c.field),
 	});

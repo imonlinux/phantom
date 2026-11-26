@@ -42,6 +42,7 @@ import {
 	providerTypeOf,
 	readYamlFile,
 	resolvePaths,
+	validatePeersPatch,
 } from "./phantom-config-storage.ts";
 
 export type { PhantomConfigPaths } from "./phantom-config-schemas.ts";
@@ -61,6 +62,9 @@ export type PhantomConfigApiDeps = {
 	// sections that changed, returns human-readable warnings that join the
 	// resolved-config warnings in the response.
 	applyLive?: (sections: string[]) => string[];
+	// Live health of each peer for the MCP peers section's status dots.
+	// Same source the /health endpoint reports (src/core/server.ts).
+	peerHealth?: () => Record<string, { healthy: boolean; latencyMs: number; error?: string }>;
 };
 
 function json(body: unknown, init?: ResponseInit): Response {
@@ -190,6 +194,7 @@ function handleGet(deps: PhantomConfigApiDeps, paths: PhantomConfigPaths): Respo
 		warnings,
 		provider_type: providerTypeOf(loaded.value),
 		audit: lastModified(deps.db),
+		peer_health: deps.peerHealth ? deps.peerHealth() : {},
 	});
 }
 
@@ -202,6 +207,13 @@ async function handlePut(req: Request, deps: PhantomConfigApiDeps, paths: Phanto
 	const loaded = loadAllConfig(paths);
 	if (!loaded.ok) return errJson(loaded.error, 500);
 	const current = projectToUi(loaded.value);
+
+	// Cross-field peer rules that the per-field zod patch cannot express
+	// (whether the peer already exists decides if url+token are required).
+	const peersCheck = validatePeersPatch(parsed.value.peers, current.peers);
+	if (!peersCheck.ok) {
+		return errJson(`${peersCheck.field}: ${peersCheck.error}`, 400, { field: peersCheck.field });
+	}
 
 	const { merged, changes } = applyPatch(current, parsed.value);
 
@@ -237,7 +249,7 @@ async function handlePut(req: Request, deps: PhantomConfigApiDeps, paths: Phanto
 		if (!memRes.ok) return errJson(memRes.error, 500);
 		memorySource = (memRes.value ?? null) as Record<string, unknown> | null;
 	}
-	const plan = planWrites(loaded.value, merged, memorySource, parsed.value.roles);
+	const plan = planWrites(loaded.value, merged, memorySource, parsed.value.roles, parsed.value.peers);
 
 	// Write order: phantom.yaml first (identity, cost, permissions, evolution
 	// mirror). If that succeeds, channels, memory, evolution overlay.

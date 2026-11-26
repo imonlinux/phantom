@@ -1019,3 +1019,280 @@ describe("phantom-config roles", () => {
 		expect(body.resolved.gate.timeout_seconds).toBe(120);
 	});
 });
+
+describe("phantom-config peers", () => {
+	// Peers tests hand-write the yaml so the peers block sits in the file
+	// exactly as an operator (or PeerManager docs) would lay it out.
+	function seedYamlWithPeers(peerEntries: string): void {
+		writeFileSync(
+			phantomYamlPath,
+			["name: phantom", "model: claude-opus-4-7", "effort: max", "peers:", peerEntries].join("\n"),
+			"utf-8",
+		);
+	}
+
+	function readYaml(): Record<string, unknown> {
+		return parseYaml(readFileSync(phantomYamlPath, "utf-8")) as Record<string, unknown>;
+	}
+
+	type PeerRow = {
+		url: string;
+		description: string;
+		transport: string;
+		enabled: boolean;
+		has_token: boolean;
+		token_hint: string;
+	};
+
+	async function getPeers(): Promise<Record<string, PeerRow>> {
+		const res = await handleUiRequest(req("/ui/api/phantom-config"));
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as { config: { peers: Record<string, PeerRow> } };
+		return body.config.peers;
+	}
+
+	test("GET projects peers with has_token and token_hint, never the token value", async () => {
+		seedYamlWithPeers(
+			[
+				"  irs-taxpayer:",
+				"    url: https://peer.example.com/mcp",
+				"    description: Peer instance",
+				"    enabled: true",
+				"    transport: sse",
+				"    token: supersecrettoken-value",
+			].join("\n"),
+		);
+		const peers = await getPeers();
+		expect(peers["irs-taxpayer"]).toEqual({
+			url: "https://peer.example.com/mcp",
+			description: "Peer instance",
+			transport: "sse",
+			enabled: true,
+			has_token: true,
+			token_hint: "alue",
+		});
+		// The token itself must not appear anywhere in the JSON payload.
+		const res = await handleUiRequest(req("/ui/api/phantom-config"));
+		const serialized = JSON.stringify(await res.json());
+		expect(serialized).not.toContain("supersecrettoken-value");
+		expect(serialized).not.toContain('"token"');
+	});
+
+	test("GET defaults a peer with no transport to http and tolerates malformed entries", async () => {
+		seedYamlWithPeers(
+			[
+				"  plain:",
+				"    url: https://plain.example.com/mcp",
+				"    token: abcd1234",
+				"  junk:",
+				"    - not-an-object",
+			].join("\n"),
+		);
+		const peers = await getPeers();
+		expect(peers.plain.transport).toBe("http");
+		expect(peers.plain.enabled).toBe(true);
+		expect(peers.plain.token_hint).toBe("1234");
+		// A non-object entry renders as absent instead of breaking the page.
+		expect(peers.junk).toBeUndefined();
+	});
+
+	test("PUT adds a new peer: yaml carries url+token, audit rows redact the token", async () => {
+		const res = await handleUiRequest(
+			req("/ui/api/phantom-config", {
+				method: "PUT",
+				body: JSON.stringify({
+					peers: {
+						"new-peer": {
+							url: "https://new.example.com/mcp",
+							token: "tok-1234567890",
+							description: "Added from dashboard",
+							enabled: true,
+							transport: "http",
+						},
+					},
+				}),
+			}),
+		);
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as { dirty_keys: string[] };
+		expect(body.dirty_keys).toEqual(["peers.new-peer", "peers.new-peer.token"]);
+
+		const yaml = readYaml() as { peers: Record<string, Record<string, unknown>> };
+		expect(yaml.peers["new-peer"]).toEqual({
+			url: "https://new.example.com/mcp",
+			token: "tok-1234567890",
+			description: "Added from dashboard",
+			enabled: true,
+			transport: "http",
+		});
+
+		const rows = db
+			.query("SELECT field, previous_value, new_value FROM settings_audit_log ORDER BY id ASC")
+			.all() as Array<{
+			field: string;
+			previous_value: string | null;
+			new_value: string;
+		}>;
+		expect(rows.map((r) => r.field)).toEqual(["peers.new-peer", "peers.new-peer.token"]);
+		// serializeAuditValue stringifies even null previous values.
+		expect(rows[0].previous_value).toBe("null");
+		expect(JSON.parse(rows[0].new_value).has_token).toBe(true);
+		// The token value never reaches the audit log.
+		expect(rows[0].new_value).not.toContain("tok-1234567890");
+		expect(rows[1].previous_value).toBe("null");
+		expect(rows[1].new_value).toBe('"[set]"');
+	});
+
+	test("PUT editing an existing peer without a token keeps the stored credential", async () => {
+		seedYamlWithPeers(
+			["  kept:", "    url: https://kept.example.com/mcp", "    token: original-credential", "    enabled: true"].join(
+				"\n",
+			),
+		);
+		const res = await handleUiRequest(
+			req("/ui/api/phantom-config", {
+				method: "PUT",
+				body: JSON.stringify({ peers: { kept: { description: "Retitled", enabled: false } } }),
+			}),
+		);
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as { dirty_keys: string[] };
+		// Only the non-token fields changed: one peer row, no token row.
+		expect(body.dirty_keys).toEqual(["peers.kept"]);
+
+		const yaml = readYaml() as { peers: Record<string, Record<string, unknown>> };
+		expect(yaml.peers.kept.token).toBe("original-credential");
+		expect(yaml.peers.kept.enabled).toBe(false);
+		expect(yaml.peers.kept.description).toBe("Retitled");
+
+		const rows = db.query("SELECT field FROM settings_audit_log").all() as Array<{ field: string }>;
+		expect(rows.map((r) => r.field)).toEqual(["peers.kept"]);
+	});
+
+	test("PUT re-tokening an existing peer logs [redacted] -> [set], not the values", async () => {
+		seedYamlWithPeers(["  swap:", "    url: https://swap.example.com/mcp", "    token: old-token-9999"].join("\n"));
+		const res = await handleUiRequest(
+			req("/ui/api/phantom-config", {
+				method: "PUT",
+				body: JSON.stringify({ peers: { swap: { token: "fresh-token-0000" } } }),
+			}),
+		);
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as { dirty_keys: string[] };
+		// Two rows: the whole-peer diff (its token_hint rotated, which the
+		// drawer should show) plus the [redacted] -> [set] token marker.
+		expect(body.dirty_keys).toEqual(["peers.swap", "peers.swap.token"]);
+
+		const rows = db.query("SELECT field, previous_value, new_value FROM settings_audit_log").all() as Array<{
+			field: string;
+			previous_value: string | null;
+			new_value: string;
+		}>;
+		expect(rows[0].field).toBe("peers.swap");
+		expect(rows[1].field).toBe("peers.swap.token");
+		expect(rows[1].previous_value).toBe('"[redacted]"');
+		expect(rows[1].new_value).toBe('"[set]"');
+		const serialized = JSON.stringify(rows);
+		expect(serialized).not.toContain("old-token-9999");
+		expect(serialized).not.toContain("fresh-token-0000");
+
+		const yaml = readYaml() as { peers: Record<string, Record<string, unknown>> };
+		expect(yaml.peers.swap.token).toBe("fresh-token-0000");
+	});
+
+	test("PUT null deletes a peer; deleting the last peer drops the peers key", async () => {
+		seedYamlWithPeers(
+			[
+				"  gone:",
+				"    url: https://gone.example.com/mcp",
+				"    token: t-1",
+				"  stays:",
+				"    url: https://stays.example.com/mcp",
+				"    token: t-2",
+			].join("\n"),
+		);
+		const res = await handleUiRequest(
+			req("/ui/api/phantom-config", { method: "PUT", body: JSON.stringify({ peers: { gone: null } }) }),
+		);
+		expect(res.status).toBe(200);
+		let yaml = readYaml() as { peers?: Record<string, unknown> };
+		expect(yaml.peers?.gone).toBeUndefined();
+		expect(yaml.peers?.stays).toEqual({ url: "https://stays.example.com/mcp", token: "t-2" });
+
+		const rows = db.query("SELECT field FROM settings_audit_log").all() as Array<{ field: string }>;
+		expect(rows.map((r) => r.field)).toEqual(["peers.gone"]);
+
+		// Now delete the only remaining peer: the whole peers key disappears.
+		const res2 = await handleUiRequest(
+			req("/ui/api/phantom-config", { method: "PUT", body: JSON.stringify({ peers: { stays: null } }) }),
+		);
+		expect(res2.status).toBe(200);
+		yaml = readYaml() as { peers?: Record<string, unknown> };
+		expect(yaml.peers).toBeUndefined();
+		expect(readFileSync(phantomYamlPath, "utf-8")).not.toContain("peers:");
+	});
+
+	test("PUT rejects an invalid peer name and a new peer missing url or token", async () => {
+		const badName = await handleUiRequest(
+			req("/ui/api/phantom-config", {
+				method: "PUT",
+				body: JSON.stringify({ peers: { "bad name!": { url: "https://x.com/mcp", token: "t" } } }),
+			}),
+		);
+		expect(badName.status).toBe(400);
+		const badNameBody = (await badName.json()) as { field: string; error: string };
+		expect(badNameBody.field).toBe("peers.bad name!");
+		expect(badNameBody.error).toContain("letters, digits");
+
+		const missingToken = await handleUiRequest(
+			req("/ui/api/phantom-config", {
+				method: "PUT",
+				body: JSON.stringify({ peers: { fresh: { url: "https://x.com/mcp" } } }),
+			}),
+		);
+		expect(missingToken.status).toBe(400);
+		const missingBody = (await missingToken.json()) as { field: string; error: string };
+		expect(missingBody.field).toBe("peers.fresh");
+		expect(missingBody.error).toContain("url and token are required");
+
+		const count = db.query("SELECT COUNT(*) AS n FROM settings_audit_log").get() as { n: number };
+		expect(count.n).toBe(0);
+	});
+
+	test("a PUT without peers leaves the peers block byte-for-byte untouched", async () => {
+		seedYamlWithPeers(
+			["  existing:", "    url: https://e.example.com/mcp", "    token: keep-me", "    notes: hand-added"].join("\n"),
+		);
+		const before = readFileSync(phantomYamlPath, "utf-8");
+		const res = await handleUiRequest(
+			req("/ui/api/phantom-config", { method: "PUT", body: JSON.stringify({ name: "ghost" }) }),
+		);
+		expect(res.status).toBe(200);
+		const yaml = readYaml() as { name: string; peers: Record<string, unknown> };
+		expect(yaml.name).toBe("ghost");
+		// Unknown per-peer keys (notes) survive untouched because the peers
+		// write plan never ran for this patch.
+		expect(yaml.peers.existing).toEqual({ url: "https://e.example.com/mcp", token: "keep-me", notes: "hand-added" });
+		expect(readFileSync(phantomYamlPath, "utf-8")).not.toBe(before);
+	});
+
+	test("GET carries peer_health from the deps provider", async () => {
+		const { handlePhantomConfigApi } = await import("../phantom-config.ts");
+		const res = await handlePhantomConfigApi(
+			req("/ui/api/phantom-config"),
+			new URL("http://localhost/ui/api/phantom-config"),
+			{
+				db,
+				paths: {
+					phantomYaml: phantomYamlPath,
+					channelsYaml: channelsYamlPath,
+					evolutionMeta: evolutionMetaPath,
+				},
+				peerHealth: () => ({ "irs-taxpayer": { healthy: true, latencyMs: 42 } }),
+			},
+		);
+		expect(res?.status).toBe(200);
+		const body = (await res?.json()) as { peer_health: Record<string, { healthy: boolean; latencyMs: number }> };
+		expect(body.peer_health["irs-taxpayer"]).toEqual({ healthy: true, latencyMs: 42 });
+	});
+});

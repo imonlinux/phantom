@@ -161,6 +161,17 @@ export function clearConfigApplierForTests(): void {
 	configApplier = null;
 }
 
+// Peer health for the settings page's MCP peers section. Supplied from
+// src/index.ts next to the /health registration; a stable closure over the
+// monitor let so monitor restarts do not need re-registration. Kept here
+// rather than imported from core/server.ts, which imports this module.
+type PeerHealthSummary = Record<string, { healthy: boolean; latencyMs: number; error?: string }>;
+let peerHealthSummaryProvider: (() => PeerHealthSummary) | null = null;
+
+export function setPeerHealthSummaryProvider(fn: () => PeerHealthSummary): void {
+	peerHealthSummaryProvider = fn;
+}
+
 export function setSecretSavedCallback(fn: SecretSavedCallback): void {
 	onSecretSaved = fn;
 }
@@ -354,6 +365,7 @@ export async function handleUiRequest(req: Request): Promise<Response> {
 			db: dashboardDb,
 			paths: phantomConfigPaths,
 			applyLive: configApplier ?? undefined,
+			peerHealth: peerHealthSummaryProvider ?? undefined,
 		});
 		if (apiResponse) return apiResponse;
 	}

@@ -59,6 +59,41 @@ const RolesUiSchema = z
 	})
 	.strict();
 
+// One peer row on the MCP peers section. The token never round-trips:
+// has_token says whether a credential is stored and token_hint carries its
+// last 4 characters so the operator can tell which token is on file.
+// url is display-lenient (plain string): a junk url on disk must not break
+// the whole projection; strict url validation happens on the patch only.
+const PeerUiSchema = z
+	.object({
+		url: z.string(),
+		description: z.string(),
+		enabled: z.boolean(),
+		transport: z.enum(["http", "sse"]),
+		has_token: z.boolean(),
+		token_hint: z.string(),
+	})
+	.strict();
+export type PeerUi = z.infer<typeof PeerUiSchema>;
+
+const PeersUiSchema = z.record(z.string(), PeerUiSchema);
+
+// PUT shape for one peer. null removes the peer. token is write-only:
+// omitted or empty keeps the stored credential, a non-empty value replaces
+// it. New peers require url + token (validated in storage, not here, so the
+// rule can reference whether the peer already exists on disk).
+const PeerPatchSchema = z
+	.object({
+		url: z.string().url().optional(),
+		token: z.string().optional(),
+		description: z.string().optional(),
+		enabled: z.boolean().optional(),
+		transport: z.enum(["http", "sse"]).optional(),
+	})
+	.strict();
+
+const PeersPatchSchema = z.record(z.string(), PeerPatchSchema.nullable());
+
 // Full UI shape. Drives GET responses and is re-validated after every PUT's
 // deep merge so cross-field invariants (e.g. empty name after a patch) are
 // caught before anything touches disk.
@@ -77,6 +112,7 @@ export const PhantomConfigForUiSchema = z
 		evolution: EvolutionUiConfigSchema,
 		channels: ChannelsUiSchema,
 		memory: MemoryUiSchema,
+		peers: PeersUiSchema,
 	})
 	.strict();
 
@@ -142,6 +178,7 @@ export const PhantomConfigPutSchema = z
 			})
 			.strict()
 			.optional(),
+		peers: PeersPatchSchema.optional(),
 	})
 	.strict();
 
@@ -166,7 +203,7 @@ export type ResolvedRolesUi = {
 	utility: ResolvedRoleUi;
 };
 
-export type SectionKey = "identity" | "model_cost" | "evolution" | "channels" | "memory" | "permissions";
+export type SectionKey = "identity" | "model_cost" | "evolution" | "channels" | "memory" | "permissions" | "peers";
 
 export type AppliedChange = {
 	section: SectionKey;

@@ -73,6 +73,7 @@ import {
 	setEvolutionEngine,
 	setEvolutionQueue,
 	setMemorySystem,
+	setPeerHealthSummaryProvider,
 	setPhantomConfigRef,
 	setPublicDir,
 	setSchedulerInstance,
@@ -172,6 +173,9 @@ async function main(): Promise<void> {
 	}
 
 	let peerHealthMonitor: PeerHealthMonitor | null = null;
+	// Stable closure over the monitor let: registered once, stays correct
+	// across monitor restarts in the config applier.
+	setPeerHealthSummaryProvider(() => peerHealthMonitor?.getHealthSummary() ?? {});
 	if (peerManager.count() > 0) {
 		peerHealthMonitor = new PeerHealthMonitor(peerManager);
 		peerHealthMonitor.start();

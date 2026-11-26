@@ -88,6 +88,11 @@ export function setPeerHealthProvider(provider: PeerHealthProvider): void {
 	peerHealthProvider = provider;
 }
 
+// Empty map when no monitor is running (zero peers configured).
+export function getPeerHealthSummary(): Record<string, { healthy: boolean; latencyMs: number; error?: string }> {
+	return peerHealthProvider ? peerHealthProvider() : {};
+}
+
 export function setSchedulerHealthProvider(provider: SchedulerHealthProvider): void {
 	schedulerHealthProvider = provider;
 }

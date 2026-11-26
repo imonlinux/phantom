@@ -231,6 +231,25 @@ export function projectToUi(loaded: LoadedConfig): PhantomConfigForUi {
 	const judge = projectRole("judge");
 	const legacyJudgeModel = typeof p.judge_model === "string" ? p.judge_model : null;
 
+	// Peer rows. Same degrade philosophy as roles: a malformed entry on disk
+	// renders with safe defaults instead of breaking the projection. The
+	// token is never included; only its presence and last 4 characters.
+	const rawPeers = (p.peers as Record<string, unknown> | undefined) ?? {};
+	const peers: PhantomConfigForUi["peers"] = {};
+	for (const [peerName, rawPeer] of Object.entries(rawPeers)) {
+		if (rawPeer == null || typeof rawPeer !== "object" || Array.isArray(rawPeer)) continue;
+		const entry = rawPeer as Record<string, unknown>;
+		const token = typeof entry.token === "string" ? entry.token : "";
+		peers[peerName] = {
+			url: typeof entry.url === "string" ? entry.url : "",
+			description: typeof entry.description === "string" ? entry.description : "",
+			enabled: entry.enabled !== false,
+			transport: entry.transport === "sse" ? "sse" : "http",
+			has_token: token.length > 0,
+			token_hint: token.length >= 4 ? token.slice(-4) : token.length > 0 ? "****" : "",
+		};
+	}
+
 	return {
 		name: typeof p.name === "string" ? p.name : SCHEMA_DEFAULTS.name,
 		role: typeof p.role === "string" ? p.role : "swe",
@@ -252,6 +271,7 @@ export function projectToUi(loaded: LoadedConfig): PhantomConfigForUi {
 		evolution,
 		channels,
 		memory: readMemoryConfig(),
+		peers,
 	};
 }
 
@@ -308,6 +328,7 @@ export function applyPatch(
 			judge: { ...current.roles.judge },
 			utility: { ...current.roles.utility },
 		},
+		peers: { ...current.peers },
 	};
 	const changes: AppliedChange[] = [];
 
@@ -394,7 +415,76 @@ export function applyPatch(
 		}
 	}
 
+	// Peer rows. The change payload is the redacted UI shape (no token), so
+	// the audit drawer can show whole-peer diffs safely. A token replacement
+	// gets its own peers.<name>.token row with "[set]" as the next value; a
+	// kept token produces no row. An empty token means "keep stored".
+	if (patch.peers) {
+		for (const [peerName, entry] of Object.entries(patch.peers)) {
+			const prev = current.peers[peerName] ?? null;
+			if (entry === null) {
+				if (!prev) continue;
+				changes.push({ section: "peers", field: `peers.${peerName}`, previous: prev, next: null });
+				(merged.peers as Record<string, unknown>)[peerName] = undefined;
+				continue;
+			}
+			const next: PhantomConfigForUi["peers"][string] = {
+				url: entry.url ?? prev?.url ?? "",
+				description: entry.description ?? prev?.description ?? "",
+				enabled: entry.enabled ?? prev?.enabled ?? true,
+				transport: entry.transport ?? prev?.transport ?? "http",
+				has_token: Boolean(entry.token) || Boolean(prev?.has_token),
+				token_hint: entry.token ? (entry.token.length >= 4 ? entry.token.slice(-4) : "****") : (prev?.token_hint ?? ""),
+			};
+			const tokenChanged = Boolean(entry.token) && entry.token !== "";
+			if (!deepEqual(prev, { ...next, has_token: prev?.has_token ?? false })) {
+				changes.push({ section: "peers", field: `peers.${peerName}`, previous: prev, next });
+			}
+			if (tokenChanged) {
+				changes.push({
+					section: "peers",
+					field: `peers.${peerName}.token`,
+					previous: prev?.has_token ? "[redacted]" : null,
+					next: "[set]",
+				});
+			}
+			(merged.peers as Record<string, unknown>)[peerName] = next;
+		}
+		// Deletes mark their key undefined (noDelete-safe); strip those before
+		// the merged object meets the zod full check, which would treat an
+		// undefined value as a schema violation rather than an absent key.
+		merged.peers = Object.fromEntries(
+			Object.entries(merged.peers).filter(([, v]) => v !== undefined),
+		) as PhantomConfigForUi["peers"];
+	}
+
 	return { merged, changes };
+}
+
+// Peer names become factory keys ("peer-<name>"), yaml map keys and audit
+// field paths, so constrain them to a conservative shape up front.
+const PEER_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+
+export function validatePeersPatch(
+	patch: PhantomConfigPut["peers"],
+	current: PhantomConfigForUi["peers"],
+): { ok: true } | { ok: false; field: string; error: string } {
+	if (!patch) return { ok: true };
+	for (const [peerName, entry] of Object.entries(patch)) {
+		if (!PEER_NAME_PATTERN.test(peerName)) {
+			return {
+				ok: false,
+				field: `peers.${peerName}`,
+				error: "peer name may contain only letters, digits, dots, dashes and underscores",
+			};
+		}
+		if (entry === null) continue;
+		const isNew = !current[peerName];
+		if (isNew && (!entry.url || !entry.token)) {
+			return { ok: false, field: `peers.${peerName}`, error: "url and token are required for a new peer" };
+		}
+	}
+	return { ok: true };
 }
 
 export type WritePlan = {
@@ -428,6 +518,7 @@ export function planWrites(
 	// return a minimal object to satisfy the WritePlan shape.
 	memoryBefore: Record<string, unknown> | null,
 	rolesPatch?: PhantomConfigPut["roles"],
+	peersPatch?: PhantomConfigPut["peers"],
 ): WritePlan {
 	const phantom: Record<string, unknown> = { ...previous.phantom };
 	phantom.name = merged.name;
@@ -466,6 +557,36 @@ export function planWrites(
 		}
 		phantom.roles = Object.keys(nextRoles).length > 0 ? nextRoles : undefined;
 		phantom.judge_model = undefined;
+	}
+
+	// Same pass-through pattern as rolesPatch: the peers write plan only runs
+	// when the patch actually carries peers, so saves from other sections
+	// leave the block (and every per-peer key it may hold, known or not)
+	// untouched. An empty or omitted token keeps the stored credential, which
+	// is why the token comes from the file here and not from the UI shape.
+	if (peersPatch) {
+		const existingPeers = (previous.phantom.peers as Record<string, Record<string, unknown>> | undefined) ?? {};
+		// Values are `| undefined` so the delete branch below can tombstone a
+		// peer; yaml.stringify drops undefined entries, so the written file
+		// only ever carries real peers.
+		const nextPeers: Record<string, Record<string, unknown> | undefined> = {};
+		for (const [peerName, raw] of Object.entries(existingPeers)) {
+			nextPeers[peerName] = { ...((raw ?? {}) as Record<string, unknown>) };
+		}
+		for (const [peerName, entry] of Object.entries(peersPatch)) {
+			if (entry === null) {
+				nextPeers[peerName] = undefined;
+				continue;
+			}
+			const base = { ...(nextPeers[peerName] ?? {}) };
+			if (entry.url !== undefined) base.url = entry.url;
+			if (entry.description !== undefined) base.description = entry.description;
+			if (entry.enabled !== undefined) base.enabled = entry.enabled;
+			if (entry.transport !== undefined) base.transport = entry.transport;
+			if (entry.token !== undefined && entry.token.length > 0) base.token = entry.token;
+			nextPeers[peerName] = base;
+		}
+		phantom.peers = Object.values(nextPeers).some((v) => v !== undefined) ? nextPeers : undefined;
 	}
 
 	const channels: Record<string, unknown> = { ...previous.channels };

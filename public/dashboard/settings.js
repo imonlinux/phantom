@@ -1,6 +1,6 @@
-// Settings tab: operator-tunable phantom.yaml surface grouped into six
-// sections (identity, models + cost, evolution, channels, memory, permissions),
-// with a bottom audit drawer. Backed by GET/PUT /ui/api/phantom-config.
+// Settings tab: operator-tunable phantom.yaml surface grouped into seven
+// sections (identity, models + cost, evolution, channels, memory, permissions,
+// MCP peers), with a bottom audit drawer. Backed by GET/PUT /ui/api/phantom-config.
 //
 // Module contract: registers with PhantomDashboard via registerRoute('settings').
 // mount(container, arg, ctx) receives the shell context (esc, api, toast,
@@ -68,6 +68,17 @@
 			help: "Tool access control: default policy, allow list, deny list. Live on the next message.",
 			saveLabel: "Save",
 		},
+		{
+			key: "peers",
+			title: "MCP peers",
+			help: "Remote MCP servers this agent can call. Each peer's tools are exposed to the agent under a peer-<name> prefix. Saving applies live: the next message connects with the new peers, edits, or deletions. Tokens are write-only; saving a token replaces the stored credential and is never shown again.",
+			saveLabel: "Save (applies live)",
+		},
+	];
+
+	var TRANSPORT_CHOICES = [
+		{ value: "http", label: "http (streamable)" },
+		{ value: "sse", label: "sse" },
 	];
 
 	var state = {
@@ -79,6 +90,9 @@
 		audit: { entries: null, loading: false, error: null, expanded: false, loaded: false },
 		lastModifiedAt: null,
 		lastModifiedBy: null,
+		// Live health per peer name from the GET/PUT response's peer_health
+		// field. Keys without an entry render the neutral chip.
+		peerHealth: {},
 		// From the GET/PUT responses. resolved drives the roles table's
 		// Effective column and the inherit placeholders; providerType drives
 		// the "sent to <provider> exactly as written" note; loadWarnings is
@@ -131,6 +145,34 @@
 		};
 	}
 
+	// One peer row in the draft. token is the write-only field: empty string
+	// means "keep the stored credential". _delete tombstones a row for the
+	// next save; Discard restores it. token/has_token/token_hint come from
+	// the server's redacted UI shape and never round-trip a token value.
+	function peersDraft(raw) {
+		var out = {};
+		var map = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+		Object.keys(map).forEach(function (name) {
+			var p = map[name];
+			if (!p || typeof p !== "object" || Array.isArray(p)) return;
+			out[name] = {
+				url: typeof p.url === "string" ? p.url : "",
+				description: typeof p.description === "string" ? p.description : "",
+				enabled: p.enabled !== false,
+				transport: p.transport === "sse" ? "sse" : "http",
+				has_token: !!p.has_token,
+				token_hint: typeof p.token_hint === "string" ? p.token_hint : "",
+				token: "",
+				_delete: false,
+			};
+		});
+		return out;
+	}
+
+	function emptyNewPeer() {
+		return { name: "", url: "", description: "", enabled: true, transport: "http", token: "" };
+	}
+
 	function splitFullIntoSections(full) {
 		return {
 			identity: {
@@ -176,6 +218,10 @@
 				allow: (full.permissions && Array.isArray(full.permissions.allow)) ? full.permissions.allow.slice() : [],
 				deny: (full.permissions && Array.isArray(full.permissions.deny)) ? full.permissions.deny.slice() : [],
 			},
+			peers: {
+				rows: peersDraft(full.peers),
+				newPeer: emptyNewPeer(),
+			},
 		};
 	}
 
@@ -189,6 +235,61 @@
 			// page silently reading it as inherit.
 			timeout_seconds: typeof t === "number" ? t : null,
 		};
+	}
+
+	// Build the patch entry for one peer row. Changed fields only, compared
+	// against the initial snapshot, so an untouched peer (including one with
+	// a hand-edited junk URL on disk) is never re-validated by the server.
+	// An empty token field never appears in the payload, which is what keeps
+	// the stored credential.
+	function peerPatchEntry(name, p) {
+		var normTransport = function (t) { return t === "sse" ? "sse" : "http"; };
+		var initial = (state.sections.peers.initial && state.sections.peers.initial.rows
+			&& state.sections.peers.initial.rows[name]) || null;
+		if (!initial) {
+			var entry = {
+				url: p.url.trim(),
+				description: p.description.trim(),
+				enabled: !!p.enabled,
+				transport: normTransport(p.transport),
+			};
+			if (typeof p.token === "string" && p.token.length > 0) entry.token = p.token;
+			return entry;
+		}
+		var out = {};
+		if (p.url.trim() !== initial.url) out.url = p.url.trim();
+		if (p.description.trim() !== initial.description) out.description = p.description.trim();
+		if (!!p.enabled !== initial.enabled) out.enabled = !!p.enabled;
+		if (normTransport(p.transport) !== initial.transport) out.transport = normTransport(p.transport);
+		if (typeof p.token === "string" && p.token.length > 0) out.token = p.token;
+		return out;
+	}
+
+	var PEER_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+
+	// Client-side mirror of the server's validatePeersPatch so the common
+	// mistakes fail before the request. The server remains the authority.
+	function validatePeersDraft(draft) {
+		var errors = {};
+		var rows = draft.rows || {};
+		var names = Object.keys(rows);
+		for (var i = 0; i < names.length; i++) {
+			var name = names[i];
+			if (!PEER_NAME_PATTERN.test(name)) {
+				errors[name] = "Peer name \"" + name + "\" may contain only letters, digits, dots, dashes and underscores. Remove and re-add it with a valid name.";
+			}
+		}
+		var np = draft.newPeer;
+		if (np && np.name.trim()) {
+			if (!PEER_NAME_PATTERN.test(np.name.trim())) {
+				errors.newPeer = "Name may contain only letters, digits, dots, dashes and underscores.";
+			} else if (rows[np.name.trim()]) {
+				errors.newPeer = "A peer named \"" + np.name.trim() + "\" already exists.";
+			} else if (!np.url.trim() || !np.token) {
+				errors.newPeer = "URL and token are required for a new peer.";
+			}
+		}
+		return errors;
 	}
 
 	function draftToPutPayload(sectionKey, draft) {
@@ -255,6 +356,29 @@
 				},
 			};
 		}
+		if (sectionKey === "peers") {
+			var patch = {};
+			var rows = draft.rows || {};
+			Object.keys(rows).forEach(function (name) {
+				var p = rows[name];
+				if (p._delete) { patch[name] = null; return; }
+				var entry = peerPatchEntry(name, p);
+				if (Object.keys(entry).length > 0) patch[name] = entry;
+			});
+			var np = draft.newPeer;
+			if (np && np.name.trim()) {
+				// saveSection validated before calling us, so a filled add-row
+				// here has a legal name, url, and token.
+				patch[np.name.trim()] = peerPatchEntry(np.name.trim(), {
+					url: np.url,
+					description: np.description,
+					enabled: np.enabled,
+					transport: np.transport,
+					token: np.token,
+				});
+			}
+			return { peers: patch };
+		}
 		return {};
 	}
 
@@ -286,7 +410,7 @@
 			'<div class="dash-header">' +
 			'<p class="dash-header-eyebrow">Settings</p>' +
 			'<h1 class="dash-header-title">Settings' + dirtyBadge + lastMod + '</h1>' +
-			'<p class="dash-header-lead">Operator-facing configuration over <code>config/phantom.yaml</code>. Identity, cost, evolution cadence, channels, memory, and tool permissions. Secrets stay in <code>.env</code>.</p>' +
+			'<p class="dash-header-lead">Operator-facing configuration over <code>config/phantom.yaml</code>. Identity, cost, evolution cadence, channels, memory, tool permissions, and MCP peers. Secrets stay in <code>.env</code>.</p>' +
 			'</div>'
 		);
 	}
@@ -653,6 +777,144 @@
 		) + renderInlineErrors("permissions", errs);
 	}
 
+	// ----- MCP peers section ---------------------------------------------
+	// Peer names may contain dots, which breaks the generic data-path dotted
+	// walker in setDraftValue, so this section uses its own dedicated
+	// data-peer-field / data-peer-name / data-peer-new-field attributes and
+	// wirePeerRows() instead of wireInputs().
+
+	function healthChipHtml(name) {
+		var h = state.peerHealth[name];
+		var cls = "dash-status-chip";
+		var text = "no data";
+		var title = "No health probe recorded yet for this peer.";
+		if (h) {
+			if (h.healthy) {
+				cls += " dash-status-chip-active";
+				text = "healthy";
+				title = "Reachable" + (typeof h.latencyMs === "number" ? " (" + h.latencyMs + " ms)" : "");
+			} else {
+				cls += " dash-status-chip-error";
+				text = "unreachable";
+				title = h.error ? String(h.error) : "Last health probe failed.";
+			}
+		}
+		return '<span class="' + cls + '" title="' + esc(title) + '">' + esc(text) + '</span>';
+	}
+
+	function peerTokenPlaceholder(p) {
+		if (p.has_token) {
+			return "stored" + (p.token_hint ? " (\u00b7\u00b7\u00b7\u00b7" + p.token_hint + ")" : "");
+		}
+		return "paste a bearer token";
+	}
+
+	function renderPeerRow(name) {
+		var p = state.sections.peers.draft.rows[name];
+		if (!p) return "";
+		if (p._delete) {
+			return (
+				'<tr class="dash-table-row">' +
+				'<td class="dash-table-cell" colspan="7">' +
+				'<span class="phantom-muted">' + esc(name) + ' is marked for removal. Save to delete it permanently.</span> ' +
+				'<button type="button" class="dash-btn dash-btn-ghost dash-btn-sm" data-peer-undo="' + esc(name) + '">Undo</button>' +
+				'</td></tr>'
+			);
+		}
+		return (
+			'<tr class="dash-table-row">' +
+			'<td class="dash-table-cell">' +
+			'<span class="dash-table-cell-mono">' + esc(name) + '</span>' +
+			'<input class="dash-input" type="text" data-peer-name="' + esc(name) + '" data-peer-field="description"' +
+			' value="' + esc(p.description) + '" placeholder="description (optional)" aria-label="Description for ' + esc(name) + '">' +
+			'</td>' +
+			'<td class="dash-table-cell">' +
+			'<input class="dash-input" type="text" data-peer-name="' + esc(name) + '" data-peer-field="url"' +
+			' value="' + esc(p.url) + '" placeholder="https://host/mcp" aria-label="URL for ' + esc(name) + '">' +
+			'</td>' +
+			'<td class="dash-table-cell">' +
+			'<select class="dash-select" data-peer-name="' + esc(name) + '" data-peer-field="transport" aria-label="Transport for ' + esc(name) + '">' +
+			TRANSPORT_CHOICES.map(function (t) {
+				return '<option value="' + esc(t.value) + '"' + (t.value === p.transport ? " selected" : "") + '>' + esc(t.label) + '</option>';
+			}).join("") +
+			'</select>' +
+			'</td>' +
+			'<td class="dash-table-cell">' +
+			'<label class="dash-toggle">' +
+			'<input type="checkbox" data-peer-name="' + esc(name) + '" data-peer-field="enabled"' + (p.enabled ? " checked" : "") + '>' +
+			'<span class="dash-toggle-track"></span><span>on</span>' +
+			'</label>' +
+			'</td>' +
+			'<td class="dash-table-cell">' +
+			'<input class="dash-input" type="password" data-peer-name="' + esc(name) + '" data-peer-field="token"' +
+			' value="" placeholder="' + esc(peerTokenPlaceholder(p)) + '" autocomplete="off"' +
+			' aria-label="Bearer token for ' + esc(name) + '">' +
+			'</td>' +
+			'<td class="dash-table-cell">' + healthChipHtml(name) + '</td>' +
+			'<td class="dash-table-cell">' +
+			'<button type="button" class="dash-btn dash-btn-danger dash-btn-sm" data-peer-remove="' + esc(name) + '">Remove</button>' +
+			'</td>' +
+			'</tr>'
+		);
+	}
+
+	function renderPeerErrors() {
+		var errs = state.sections.peers.errors || {};
+		var keys = Object.keys(errs);
+		if (keys.length === 0) return "";
+		// Server field paths look like "peers.<name>" and peer names can carry
+		// dots, so there is no stable mapping to per-field error slots; every
+		// error renders as its own inline line below the table instead.
+		return keys.map(function (k) {
+			var label = k === "__global" ? "" : k + ": ";
+			return '<p class="dash-field-error" role="alert" style="margin-top: var(--space-2);">' + esc(label + errs[k]) + '</p>';
+		}).join("");
+	}
+
+	function renderPeers() {
+		var draft = state.sections.peers.draft;
+		var rows = draft.rows || {};
+		var names = Object.keys(rows).sort();
+		var np = draft.newPeer;
+		var body = names.map(renderPeerRow).join("");
+		if (!body) {
+			body = '<tr><td colspan="7" class="dash-table-empty">No MCP peers configured.</td></tr>';
+		}
+		var addForm = (
+			'<div class="dash-form" style="margin-top: var(--space-4);">' +
+			'<p class="dash-field-label">Add a peer</p>' +
+			'<div style="display: grid; grid-template-columns: 1fr 2fr 1fr 1fr; gap: var(--space-2);">' +
+			'<input class="dash-input" type="text" data-peer-new-field="name" value="' + esc(np.name) + '" placeholder="name, e.g. hound" aria-label="New peer name">' +
+			'<input class="dash-input" type="text" data-peer-new-field="url" value="' + esc(np.url) + '" placeholder="https://host/mcp" aria-label="New peer URL">' +
+			'<select class="dash-select" data-peer-new-field="transport" aria-label="New peer transport">' +
+			TRANSPORT_CHOICES.map(function (t) {
+				return '<option value="' + esc(t.value) + '"' + (t.value === np.transport ? " selected" : "") + '>' + esc(t.label) + '</option>';
+			}).join("") +
+			'</select>' +
+			'<input class="dash-input" type="password" data-peer-new-field="token" value="" placeholder="bearer token" autocomplete="off" aria-label="New peer token">' +
+			'</div>' +
+			'<p class="dash-field-hint">The peer appears in the table above once saved. Name becomes the MCP server prefix (peer-&lt;name&gt;).</p>' +
+			'</div>'
+		);
+		return (
+			'<div class="dash-table-wrap">' +
+			'<table class="dash-table" aria-label="MCP peers">' +
+			'<thead class="dash-table-head"><tr>' +
+			'<th class="dash-table-head-cell">Peer</th>' +
+			'<th class="dash-table-head-cell">URL</th>' +
+			'<th class="dash-table-head-cell">Transport</th>' +
+			'<th class="dash-table-head-cell">Enabled</th>' +
+			'<th class="dash-table-head-cell">Token</th>' +
+			'<th class="dash-table-head-cell">Health</th>' +
+			'<th class="dash-table-head-cell"></th>' +
+			'</tr></thead>' +
+			'<tbody>' + body + '</tbody>' +
+			'</table></div>' +
+			addForm +
+			renderPeerErrors()
+		);
+	}
+
 	function renderInlineErrors(sectionKey, errors) {
 		// Top-level errors that do not map to a specific field render below
 		// the form. Per-field errors render inside fieldBlock error slots.
@@ -667,6 +929,7 @@
 		if (sectionKey === "channels") return renderChannels();
 		if (sectionKey === "memory") return renderMemory();
 		if (sectionKey === "permissions") return renderPermissions();
+		if (sectionKey === "peers") return renderPeers();
 		return "";
 	}
 
@@ -1027,6 +1290,7 @@
 		root.innerHTML =
 			renderHeader() + avatarCardHtml() + SECTIONS.map(renderSection).join("") + renderAuditDrawer();
 		wireInputs();
+		wirePeerRows();
 		wireButtons();
 		wireAuditDrawer();
 		wireAvatarCard();
@@ -1126,6 +1390,87 @@
 		}
 	}
 
+	// Wiring for the MCP peers table and add-peer form. Mirrors wireInputs
+	// semantics (text keeps edits on input, re-renders on blur; selects and
+	// checkboxes re-render immediately) but keyed by peer name plus field
+	// name, because peer names carry dots that break data-path walking.
+	function wirePeerRows() {
+		var fields = document.querySelectorAll("[data-peer-name][data-peer-field]");
+		for (var i = 0; i < fields.length; i++) {
+			(function (el) {
+				var name = el.getAttribute("data-peer-name");
+				var field = el.getAttribute("data-peer-field");
+				var row = state.sections.peers.draft.rows[name];
+				if (!row) return;
+				if (el.type === "checkbox") {
+					el.addEventListener("change", function () {
+						row[field] = el.checked;
+						render();
+					});
+				} else if (el.tagName === "SELECT") {
+					el.addEventListener("change", function () {
+						row[field] = el.value;
+						render();
+					});
+				} else {
+					// token keeps its raw value; empty means keep the stored one.
+					el.addEventListener("input", function () {
+						row[field] = el.value;
+					});
+					el.addEventListener("blur", render);
+				}
+			})(fields[i]);
+		}
+
+		var newFields = document.querySelectorAll("[data-peer-new-field]");
+		for (var j = 0; j < newFields.length; j++) {
+			(function (el) {
+				var field = el.getAttribute("data-peer-new-field");
+				var np = state.sections.peers.draft.newPeer;
+				if (!np) return;
+				if (el.tagName === "SELECT") {
+					el.addEventListener("change", function () {
+						np[field] = el.value;
+						render();
+					});
+				} else {
+					el.addEventListener("input", function () {
+						np[field] = el.value;
+					});
+					el.addEventListener("blur", render);
+				}
+			})(newFields[j]);
+		}
+
+		var removes = document.querySelectorAll("[data-peer-remove]");
+		for (var k = 0; k < removes.length; k++) {
+			(function (btn) {
+				btn.addEventListener("click", function () {
+					var name = btn.getAttribute("data-peer-remove");
+					var row = state.sections.peers.draft.rows[name];
+					if (row) {
+						row._delete = true;
+						render();
+					}
+				});
+			})(removes[k]);
+		}
+
+		var undos = document.querySelectorAll("[data-peer-undo]");
+		for (var m = 0; m < undos.length; m++) {
+			(function (btn) {
+				btn.addEventListener("click", function () {
+					var name = btn.getAttribute("data-peer-undo");
+					var row = state.sections.peers.draft.rows[name];
+					if (row) {
+						row._delete = false;
+						render();
+					}
+				});
+			})(undos[m]);
+		}
+	}
+
 	function wireButtons() {
 		var saveButtons = document.querySelectorAll("[data-save-section]");
 		for (var i = 0; i < saveButtons.length; i++) {
@@ -1177,7 +1522,7 @@
 	// Sections whose save reaches the running process without a restart
 	// (step 9 wiring; until then the labels still say applies live per the
 	// spec's section button table). Toast text follows the same split.
-	var LIVE_SAVE_SECTIONS = { model_cost: true, evolution: true, permissions: true };
+	var LIVE_SAVE_SECTIONS = { model_cost: true, evolution: true, permissions: true, peers: true };
 
 	function sectionMeta(sectionKey) {
 		return SECTIONS.find(function (m) { return m.key === sectionKey; });
@@ -1186,6 +1531,16 @@
 	function saveSection(sectionKey) {
 		var sec = state.sections[sectionKey];
 		if (!sec || !isSectionDirty(sectionKey) || sec.saving) return;
+		// Peers validate client-side before the request (name pattern, new
+		// peer completeness, duplicate names). The server re-validates.
+		if (sectionKey === "peers") {
+			var peerErrs = validatePeersDraft(sec.draft);
+			if (Object.keys(peerErrs).length > 0) {
+				sec.errors = peerErrs;
+				render();
+				return;
+			}
+		}
 		sec.saving = true;
 		clearErrors(sectionKey);
 		render();
@@ -1198,6 +1553,7 @@
 				}
 				if (res && res.resolved) state.resolved = res.resolved;
 				if (res && res.provider_type !== undefined) state.providerType = res.provider_type;
+				if (res && res.peer_health) state.peerHealth = res.peer_health;
 				var meta = sectionMeta(sectionKey);
 				var toastTitle = LIVE_SAVE_SECTIONS[sectionKey] ? "Saved and applied" : "Saved. Restart to apply";
 				ctx.toast("success", toastTitle, (meta ? meta.title : sectionKey) + " updated.");
@@ -1325,6 +1681,7 @@
 				hydrate(res.config, res.audit || {});
 				state.resolved = res.resolved || null;
 				state.providerType = res.provider_type || null;
+				state.peerHealth = res.peer_health || {};
 				state.loadWarnings = Array.isArray(res.warnings) ? res.warnings.slice() : [];
 				state.avatar.displayName = res.config.name || "";
 				state.loading = false;

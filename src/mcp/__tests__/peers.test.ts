@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { stringify } from "yaml";
-import { PeerManager, checkPeerHealth } from "../peers.ts";
+import { PeerManager, buildPeerFactories, checkPeerHealth } from "../peers.ts";
 
 describe("PeerManager", () => {
 	test("starts with zero peers", () => {
@@ -72,9 +72,23 @@ describe("PeerManager", () => {
 
 		const configs = manager.getMcpServerConfigs();
 		expect(configs.swe).toBeDefined();
-		expect(configs.swe.type).toBe("url");
-		expect(configs.swe.url).toBe("https://swe.dev/mcp");
-		expect(configs.swe.headers.Authorization).toBe("Bearer my-secret-token");
+		expect(configs.swe?.type).toBe("http");
+		expect(configs.swe?.url).toBe("https://swe.dev/mcp");
+		expect(configs.swe?.headers.Authorization).toBe("Bearer my-secret-token");
+	});
+
+	test("getMcpServerConfigs emits sse transport when configured", () => {
+		const manager = new PeerManager();
+		manager.addPeer("legacy", {
+			url: "https://legacy.dev/sse",
+			token: "token",
+			enabled: true,
+			transport: "sse",
+		});
+
+		const configs = manager.getMcpServerConfigs();
+		expect(configs.legacy?.type).toBe("sse");
+		expect(configs.legacy?.url).toBe("https://legacy.dev/sse");
 	});
 
 	test("getMcpServerConfigs skips disabled peers", () => {
@@ -154,6 +168,80 @@ describe("PeerManager", () => {
 		if (existsSync(tmpDir)) rmSync(tmpDir, { recursive: true });
 	});
 
+	test("reloadFromConfig replaces the peer set", () => {
+		const tmpDir = join(import.meta.dir, "tmp-peers-reload-test");
+		if (!existsSync(tmpDir)) mkdirSync(tmpDir, { recursive: true });
+
+		const configPath = join(tmpDir, "phantom.yaml");
+		writeFileSync(
+			configPath,
+			stringify({
+				name: "test",
+				port: 3100,
+				role: "swe",
+				model: "claude-opus-4-6",
+				peers: {
+					first: { url: "https://first.dev/mcp", token: "t1", enabled: true },
+				},
+			}),
+		);
+
+		const manager = new PeerManager();
+		manager.loadFromConfig(configPath);
+		expect(manager.has("first")).toBe(true);
+
+		writeFileSync(
+			configPath,
+			stringify({
+				name: "test",
+				port: 3100,
+				role: "swe",
+				model: "claude-opus-4-6",
+				peers: {
+					second: { url: "https://second.dev/mcp", token: "t2", enabled: true },
+				},
+			}),
+		);
+
+		manager.reloadFromConfig(configPath);
+		expect(manager.has("first")).toBe(false);
+		expect(manager.has("second")).toBe(true);
+
+		// A config without a peers block clears the set entirely.
+		writeFileSync(configPath, stringify({ name: "test", port: 3100 }));
+		manager.reloadFromConfig(configPath);
+		expect(manager.count()).toBe(0);
+
+		if (existsSync(tmpDir)) rmSync(tmpDir, { recursive: true });
+	});
+
+	test("loadFromConfig keeps the transport field", () => {
+		const tmpDir = join(import.meta.dir, "tmp-peers-transport-test");
+		if (!existsSync(tmpDir)) mkdirSync(tmpDir, { recursive: true });
+
+		const configPath = join(tmpDir, "phantom.yaml");
+		writeFileSync(
+			configPath,
+			stringify({
+				name: "test",
+				port: 3100,
+				role: "swe",
+				model: "claude-opus-4-6",
+				peers: {
+					stream: { url: "https://stream.dev/mcp", token: "t", enabled: true },
+					legacy: { url: "https://legacy.dev/sse", token: "t", enabled: true, transport: "sse" },
+				},
+			}),
+		);
+
+		const manager = new PeerManager();
+		manager.loadFromConfig(configPath);
+		expect(manager.getPeer("stream")?.transport).toBe("http");
+		expect(manager.getPeer("legacy")?.transport).toBe("sse");
+
+		if (existsSync(tmpDir)) rmSync(tmpDir, { recursive: true });
+	});
+
 	test("loadFromConfig handles missing file gracefully", () => {
 		const manager = new PeerManager();
 		manager.loadFromConfig("/nonexistent/phantom.yaml");
@@ -169,6 +257,34 @@ describe("PeerManager", () => {
 				enabled: true,
 			}),
 		).toThrow();
+	});
+});
+
+describe("buildPeerFactories", () => {
+	test("one factory per enabled peer under the peer- namespace", () => {
+		const manager = new PeerManager();
+		manager.addPeer("irs-taxpayer", { url: "http://irs:3000/sse", token: "t", enabled: true, transport: "sse" });
+		manager.addPeer("data", { url: "http://data:3000/mcp", token: "t", enabled: true });
+
+		const factories = buildPeerFactories(manager);
+		expect(Object.keys(factories).sort()).toEqual(["peer-data", "peer-irs-taxpayer"]);
+
+		const irs = factories["peer-irs-taxpayer"]();
+		expect(irs.type).toBe("sse");
+		expect(irs.url).toBe("http://irs:3000/sse");
+		expect(irs.headers.Authorization).toBe("Bearer t");
+	});
+
+	test("factories read the manager live so edits apply on next call", () => {
+		const manager = new PeerManager();
+		manager.addPeer("p", { url: "http://old:3000/mcp", token: "old", enabled: true });
+
+		const factories = buildPeerFactories(manager);
+		manager.addPeer("p", { url: "http://new:3000/mcp", token: "new", enabled: true });
+
+		const config = factories["peer-p"]();
+		expect(config.url).toBe("http://new:3000/mcp");
+		expect(config.headers.Authorization).toBe("Bearer new");
 	});
 });
 

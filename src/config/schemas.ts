@@ -32,6 +32,11 @@ export const PeerConfigSchema = z.object({
 	token: z.string().min(1),
 	description: z.string().optional(),
 	enabled: z.boolean().default(true),
+	// MCP transport of the peer endpoint ("http" = streamable, "sse" = legacy
+	// HTTP+SSE). Mirrors src/mcp/peers.ts; this copy matters because
+	// loadConfig() parses peers before PeerManager.addPeer sees them, and a
+	// schema without the field would silently strip it here.
+	transport: z.enum(["http", "sse"]).default("http"),
 });
 
 // Operator-tunable permissions. Moved out of ~/.claude/settings.json in v0.20

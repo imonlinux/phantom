@@ -1,5 +1,6 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { createReflectiveToolServer } from "./agent/in-process-reflective-tools.ts";
 import { createInProcessToolServer } from "./agent/in-process-tools.ts";
 import { AgentRuntime } from "./agent/runtime.ts";
@@ -46,7 +47,7 @@ import { EvolutionEngine } from "./evolution/engine.ts";
 import { EvolutionQueue } from "./evolution/queue.ts";
 import type { SessionSummary } from "./evolution/types.ts";
 import { PeerHealthMonitor } from "./mcp/peer-health.ts";
-import { PeerManager } from "./mcp/peers.ts";
+import { PeerManager, buildPeerFactories } from "./mcp/peers.ts";
 import { PhantomMcpServer } from "./mcp/server.ts";
 import { loadMemoryConfig } from "./memory/config.ts";
 import { type SessionData, consolidateSession } from "./memory/consolidation.ts";
@@ -150,6 +151,38 @@ async function main(): Promise<void> {
 	// reference stays live across dashboard saves without re-registration.
 	setPhantomConfigRef(config);
 
+	// Peer Phantom connections. Created before the evolution and MCP blocks
+	// so the config applier and the factory registration below can close over
+	// them in declaration order.
+	const peerManager = new PeerManager();
+	if (config.peers) {
+		for (const [name, peerConfig] of Object.entries(config.peers)) {
+			if (peerConfig.enabled) {
+				peerManager.addPeer(name, peerConfig);
+			}
+		}
+		if (peerManager.count() > 0) {
+			console.log(
+				`[peers] Loaded ${peerManager.count()} peer(s): ${peerManager
+					.getAllPeers()
+					.map((p) => p.name)
+					.join(", ")}`,
+			);
+		}
+	}
+
+	let peerHealthMonitor: PeerHealthMonitor | null = null;
+	if (peerManager.count() > 0) {
+		peerHealthMonitor = new PeerHealthMonitor(peerManager);
+		peerHealthMonitor.start();
+		setPeerHealthProvider(() => peerHealthMonitor?.getHealthSummary() ?? {});
+		console.log("[peers] Peer health monitor started");
+	}
+
+	// Built-in (phantom-*) agent MCP factories. Assigned inside the MCP block
+	// below; peer factories are merged on top wherever the map is registered.
+	let agentMcpFactories: Record<string, () => McpServerConfig | Promise<McpServerConfig>> | null = null;
+
 	let evolution: EvolutionEngine | null = null;
 	let evolutionCadence: EvolutionCadence | null = null;
 	try {
@@ -195,6 +228,26 @@ async function main(): Promise<void> {
 			if (sections.includes("evolution")) {
 				engine.setReflectionEnabled(loadEvolutionConfig().reflection?.enabled ?? "auto");
 				evolutionCadence?.setCadenceConfig(loadCadenceConfig(engine.getEvolutionConfig()));
+			}
+			if (sections.includes("peers")) {
+				peerManager.reloadFromConfig();
+				// Add/delete re-builds the whole peer factory layer; the factories
+				// themselves read url/token/transport live per query.
+				const base = agentMcpFactories ?? {};
+				if (peerManager.count() > 0) {
+					runtime.setMcpServerFactories({ ...base, ...buildPeerFactories(peerManager) });
+				} else {
+					runtime.setMcpServerFactories(base);
+				}
+				if (peerManager.count() > 0 && !peerHealthMonitor) {
+					peerHealthMonitor = new PeerHealthMonitor(peerManager);
+					peerHealthMonitor.start();
+					setPeerHealthProvider(() => peerHealthMonitor?.getHealthSummary() ?? {});
+				}
+				if (peerManager.count() === 0 && peerHealthMonitor) {
+					peerHealthMonitor.stop();
+					peerHealthMonitor = null;
+				}
 			}
 			if (sections.includes("channels")) {
 				warnings.push("Channel enabled flags are read at startup; restart to apply channel changes.");
@@ -299,7 +352,7 @@ async function main(): Promise<void> {
 		// This prevents "Already connected to a transport" crashes when the scheduler
 		// fires a query while a previous session's transport hasn't fully cleaned up.
 		const secretsBaseUrl = config.public_url ?? `http://localhost:${config.port}`;
-		runtime.setMcpServerFactories({
+		agentMcpFactories = {
 			"phantom-dynamic-tools": () => createInProcessToolServer(registry),
 			"phantom-scheduler": () => createSchedulerToolServer(scheduler as Scheduler),
 			"phantom-reflective": () => createReflectiveToolServer(memory.isReady() ? memory : null, db),
@@ -317,41 +370,23 @@ async function main(): Promise<void> {
 							}),
 					}
 				: {}),
+		};
+		runtime.setMcpServerFactories({
+			...agentMcpFactories,
+			...buildPeerFactories(peerManager),
 		});
 		const emailStatus = process.env.RESEND_API_KEY ? " + email" : "";
+		const peerStatus = peerManager.count() > 0 ? ` + ${peerManager.count()} peer(s)` : "";
 		console.log(
-			`[mcp] MCP server initialized (dynamic tools + scheduler + reflective + web UI + secrets + preview + browser${emailStatus} wired to agent)`,
+			`[mcp] MCP server initialized (dynamic tools + scheduler + reflective + web UI + secrets + preview + browser${emailStatus}${peerStatus} wired to agent)`,
 		);
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
 		console.warn(`[mcp] Failed to initialize MCP server: ${msg}. Running without MCP.`);
 	}
 
-	// Peer Phantom connections
-	const peerManager = new PeerManager();
-	if (config.peers) {
-		for (const [name, peerConfig] of Object.entries(config.peers)) {
-			if (peerConfig.enabled) {
-				peerManager.addPeer(name, peerConfig);
-			}
-		}
-		if (peerManager.count() > 0) {
-			console.log(
-				`[peers] Loaded ${peerManager.count()} peer(s): ${peerManager
-					.getAllPeers()
-					.map((p) => p.name)
-					.join(", ")}`,
-			);
-		}
-	}
-
-	let peerHealthMonitor: PeerHealthMonitor | null = null;
-	if (peerManager.count() > 0) {
-		peerHealthMonitor = new PeerHealthMonitor(peerManager);
-		peerHealthMonitor.start();
-		setPeerHealthProvider(() => peerHealthMonitor?.getHealthSummary() ?? {});
-		console.log("[peers] Peer health monitor started");
-	}
+	// Peer Phantom connections are created above the evolution block so the
+	// config applier and factory registration can reference them directly.
 
 	const router = new ChannelRouter();
 

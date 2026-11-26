@@ -6,23 +6,29 @@ const PeerConfigSchema = z.object({
 	token: z.string().min(1),
 	description: z.string().optional(),
 	enabled: z.boolean().default(true),
+	// MCP transport of the peer endpoint. Most peers speak streamable HTTP;
+	// legacy servers that only expose /sse need "sse". The SDK has no
+	// generic "url" type, so this selects between the two real variants.
+	transport: z.enum(["http", "sse"]).default("http"),
 });
 
 const PeersConfigSchema = z.record(z.string(), PeerConfigSchema);
 
 export type PeerConfig = z.infer<typeof PeerConfigSchema>;
+// Input shape: transport optional because PeerConfigSchema.parse applies the
+// "http" default. addPeer accepts this so callers can pass pre-parse literals.
+export type PeerConfigInput = z.input<typeof PeerConfigSchema>;
 
-export type PeerMcpServerConfig = {
-	type: "url";
-	url: string;
-	headers: Record<string, string>;
-};
+export type PeerMcpServerConfig =
+	| { type: "http"; url: string; headers: Record<string, string> }
+	| { type: "sse"; url: string; headers: Record<string, string> };
 
 export type PeerInfo = {
 	name: string;
 	url: string;
 	description: string;
 	enabled: boolean;
+	transport: "http" | "sse";
 };
 
 export class PeerManager {
@@ -60,9 +66,16 @@ export class PeerManager {
 		}
 	}
 
-	addPeer(name: string, config: PeerConfig): void {
+	addPeer(name: string, config: PeerConfigInput): void {
 		const parsed = PeerConfigSchema.parse(config);
 		this.peers.set(name, parsed);
+	}
+
+	// Dashboard saves rewrite config/phantom.yaml wholesale, so the manager
+	// must re-read it or it would keep serving the boot-time peer set.
+	reloadFromConfig(configPath = "config/phantom.yaml"): void {
+		this.peers.clear();
+		this.loadFromConfig(configPath);
 	}
 
 	removePeer(name: string): boolean {
@@ -79,24 +92,28 @@ export class PeerManager {
 			url: config.url,
 			description: config.description ?? "",
 			enabled: config.enabled ?? true,
+			transport: config.transport,
 		}));
+	}
+
+	getMcpServerConfig(name: string): PeerMcpServerConfig | undefined {
+		const config = this.peers.get(name);
+		if (!config || !config.enabled) return undefined;
+		return {
+			type: config.transport,
+			url: config.url,
+			headers: {
+				Authorization: `Bearer ${config.token}`,
+			},
+		};
 	}
 
 	getMcpServerConfigs(): Record<string, PeerMcpServerConfig> {
 		const configs: Record<string, PeerMcpServerConfig> = {};
-
-		for (const [name, config] of this.peers) {
-			if (!config.enabled) continue;
-
-			configs[name] = {
-				type: "url",
-				url: config.url,
-				headers: {
-					Authorization: `Bearer ${config.token}`,
-				},
-			};
+		for (const name of this.peers.keys()) {
+			const config = this.getMcpServerConfig(name);
+			if (config) configs[name] = config;
 		}
-
 		return configs;
 	}
 
@@ -109,6 +126,34 @@ export class PeerManager {
 	}
 }
 
+// Namespace prefix for peer MCP servers inside the agent's tool surface,
+// distinct from the phantom-* built-ins. The agent sees e.g. "peer-irs-taxpayer".
+export function peerAgentName(name: string): string {
+	return `peer-${name}`;
+}
+
+// One factory per enabled peer. Each factory reads the peer from the manager
+// at call time (per query), so an edited url/token/transport applies on the
+// next turn without re-registration; add and delete re-build the whole map
+// (see the peers branch of the config applier in src/index.ts).
+export function buildPeerFactories(manager: PeerManager): Record<string, () => PeerMcpServerConfig> {
+	const factories: Record<string, () => PeerMcpServerConfig> = {};
+	for (const peer of manager.getAllPeers()) {
+		const name = peer.name;
+		factories[peerAgentName(name)] = () => {
+			// Unreachable in practice: any peer mutation re-builds this map in
+			// the same synchronous tick. The guard keeps the type honest if a
+			// query starts mid-write.
+			const serverConfig = manager.getMcpServerConfig(name);
+			if (!serverConfig) {
+				throw new Error(`MCP peer "${name}" is not configured`);
+			}
+			return serverConfig;
+		};
+	}
+	return factories;
+}
+
 export type PeerHealthStatus = {
 	name: string;
 	url: string;
@@ -119,7 +164,11 @@ export type PeerHealthStatus = {
 	version?: string;
 };
 
-export async function checkPeerHealth(name: string, config: PeerConfig, timeoutMs = 5000): Promise<PeerHealthStatus> {
+export async function checkPeerHealth(
+	name: string,
+	config: PeerConfigInput,
+	timeoutMs = 5000,
+): Promise<PeerHealthStatus> {
 	const healthUrl = new URL(config.url);
 	// The MCP endpoint is at /mcp. Health is at /health on the same host.
 	healthUrl.pathname = "/health";

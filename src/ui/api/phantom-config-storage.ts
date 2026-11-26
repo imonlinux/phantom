@@ -143,6 +143,17 @@ function readMemoryConfig(): PhantomConfigForUi["memory"] {
 	};
 }
 
+// The provider type from phantom.yaml, for the settings page's note under
+// the roles table ("Model ids are sent to <provider type> exactly as
+// written"). Response-only: the provider block is env-keyed and is never
+// editable through this endpoint.
+export function providerTypeOf(loaded: LoadedConfig): string | null {
+	const provider = loaded.phantom.provider;
+	if (provider == null || typeof provider !== "object") return null;
+	const t = (provider as Record<string, unknown>).type;
+	return typeof t === "string" && t.length > 0 ? t : null;
+}
+
 // Build the UI-facing shape from the three source files. Defaults are applied
 // at this layer so partially-configured deployments (e.g. no channels.yaml)
 // still render a complete form.

@@ -649,6 +649,18 @@ describe("phantom-config roles", () => {
 		expect(Array.isArray(body.warnings)).toBe(true);
 	});
 
+	test("GET surfaces provider_type for the roles-table note", async () => {
+		// No provider block: null, and the page falls back to a generic note.
+		const bare = await handleUiRequest(req("/ui/api/phantom-config"));
+		const bareBody = (await bare.json()) as { provider_type: string | null };
+		expect(bareBody.provider_type).toBeNull();
+
+		seedYaml("name: phantom\nprovider:\n  type: z.ai\n");
+		const res = await handleUiRequest(req("/ui/api/phantom-config"));
+		const body = (await res.json()) as { provider_type: string | null };
+		expect(body.provider_type).toBe("z.ai");
+	});
+
 	test("resolved carries role overrides with role provenance", async () => {
 		seedYaml(
 			[

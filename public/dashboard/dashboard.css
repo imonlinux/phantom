@@ -838,6 +838,10 @@ body {
 	border-color: color-mix(in oklab, var(--color-info) 40%, var(--color-base-300));
 	background: color-mix(in oklab, var(--color-info) 5%, transparent);
 }
+.dash-alert-warning {
+	border-color: color-mix(in oklab, var(--color-warning) 45%, var(--color-base-300));
+	background: color-mix(in oklab, var(--color-warning) 6%, transparent);
+}
 
 /* ==== Modal ==== */
 .dash-modal-backdrop {
@@ -906,6 +910,7 @@ body {
 }
 .dash-toast-success { border-color: color-mix(in oklab, var(--color-success) 40%, var(--color-base-300)); }
 .dash-toast-error { border-color: color-mix(in oklab, var(--color-error) 45%, var(--color-base-300)); }
+.dash-toast-warning { border-color: color-mix(in oklab, var(--color-warning) 45%, var(--color-base-300)); }
 .dash-toast-title { font-weight: 600; color: var(--color-base-content); margin: 0 0 2px; }
 .dash-toast-body { color: color-mix(in oklab, var(--color-base-content) 70%, transparent); margin: 0; }
 

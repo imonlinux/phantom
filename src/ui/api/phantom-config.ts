@@ -39,6 +39,7 @@ import {
 	loadAllConfig,
 	planWrites,
 	projectToUi,
+	providerTypeOf,
 	readYamlFile,
 	resolvePaths,
 } from "./phantom-config-storage.ts";
@@ -178,7 +179,13 @@ function handleGet(deps: PhantomConfigApiDeps, paths: PhantomConfigPaths): Respo
 	if (!loaded.ok) return errJson(loaded.error, 500);
 	const ui = projectToUi(loaded.value);
 	const { resolved, warnings } = computeResolved(paths);
-	return json({ config: ui, resolved, warnings, audit: lastModified(deps.db) });
+	return json({
+		config: ui,
+		resolved,
+		warnings,
+		provider_type: providerTypeOf(loaded.value),
+		audit: lastModified(deps.db),
+	});
 }
 
 async function handlePut(req: Request, deps: PhantomConfigApiDeps, paths: PhantomConfigPaths): Promise<Response> {
@@ -205,7 +212,13 @@ async function handlePut(req: Request, deps: PhantomConfigApiDeps, paths: Phanto
 
 	if (changes.length === 0) {
 		const { resolved, warnings } = computeResolved(paths);
-		return json({ config: current, resolved, warnings, dirty_keys: [] });
+		return json({
+			config: current,
+			resolved,
+			warnings,
+			provider_type: providerTypeOf(loaded.value),
+			dirty_keys: [],
+		});
 	}
 
 	// Only read memory.yaml when the patch actually touches the memory section.
@@ -262,6 +275,7 @@ async function handlePut(req: Request, deps: PhantomConfigApiDeps, paths: Phanto
 		config: after,
 		resolved,
 		warnings,
+		provider_type: providerTypeOf(reloaded.value),
 		dirty_keys: changes.map((c) => c.field),
 	});
 }

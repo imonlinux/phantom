@@ -1,5 +1,5 @@
 // Settings tab: operator-tunable phantom.yaml surface grouped into six
-// sections (identity, model + cost, evolution, channels, memory, permissions),
+// sections (identity, models + cost, evolution, channels, memory, permissions),
 // with a bottom audit drawer. Backed by GET/PUT /ui/api/phantom-config.
 //
 // Module contract: registers with PhantomDashboard via registerRoute('settings').
@@ -10,12 +10,14 @@
 // classifies, detects, or parses natural language. Operator types; we POST.
 
 (function () {
-	var MODEL_CHOICES = [
-		{ value: "claude-opus-4-7", label: "claude-opus-4-7 (flagship, highest cost)" },
-		{ value: "claude-sonnet-4-7", label: "claude-sonnet-4-7 (balanced, default for most deployments)" },
-		{ value: "claude-haiku-4-5", label: "claude-haiku-4-5 (fastest, lowest cost)" },
-	];
 	var EFFORT_CHOICES = ["low", "medium", "high", "max"];
+	var ROLE_KEYS = ["gate", "reflector", "judge", "utility"];
+	var ROLE_LABELS = {
+		gate: "Gate",
+		reflector: "Reflector",
+		judge: "Judge",
+		utility: "Utility",
+	};
 	var PERMISSION_MODES = [
 		{ value: "default", label: "default (prompt the user)" },
 		{ value: "acceptEdits", label: "acceptEdits (auto-accept file edits)" },
@@ -38,15 +40,15 @@
 		},
 		{
 			key: "model_cost",
-			title: "Model and cost",
-			help: "Which model the agent uses, how hard it thinks, and the ceiling on spend. Restart required for changes to take effect.",
-			saveLabel: "Save (restart required)",
+			title: "Models and cost",
+			help: "Which model the agent and each helper role use, how hard they think, and the ceiling on spend. Saving applies live: the next message, gate call, judge call, or drain uses the new values.",
+			saveLabel: "Save (applies live)",
 		},
 		{
 			key: "evolution",
 			title: "Evolution",
-			help: "Cadence of the self-evolution reflection loop. Saved to phantom.yaml; restart required for the running engine to pick up new values.",
-			saveLabel: "Save (restart required)",
+			help: "Cadence of the self-evolution reflection loop. Saving applies live to the running engine.",
+			saveLabel: "Save (applies live)",
 		},
 		{
 			key: "channels",
@@ -77,6 +79,13 @@
 		audit: { entries: null, loading: false, error: null, expanded: false, loaded: false },
 		lastModifiedAt: null,
 		lastModifiedBy: null,
+		// From the GET/PUT responses. resolved drives the roles table's
+		// Effective column and the inherit placeholders; providerType drives
+		// the "sent to <provider> exactly as written" note; loadWarnings is
+		// the GET warnings rendered once as a notice in the Models section.
+		resolved: null,
+		providerType: null,
+		loadWarnings: [],
 		avatar: {
 			// URL used by the <img>. Bumped with ?v=<cacheBust> after upload so
 			// the browser cache does not show the prior image. Starts as null
@@ -110,6 +119,18 @@
 	// Split the full UI config into the six editable section drafts. Each
 	// draft is a shallow copy so mutating one does not echo into another.
 
+	// A role row in the draft. Empty string means inherit / role default; the
+	// PUT payload converts those to null. Drafts hold strings because they
+	// mirror what the inputs hold, including half-typed numbers.
+	function roleDraft(full, role) {
+		var r = full.roles && full.roles[role] ? full.roles[role] : {};
+		return {
+			model: typeof r.model === "string" ? r.model : "",
+			effort: typeof r.effort === "string" ? r.effort : "",
+			timeout_seconds: typeof r.timeout_seconds === "number" ? r.timeout_seconds : "",
+		};
+	}
+
 	function splitFullIntoSections(full) {
 		return {
 			identity: {
@@ -121,7 +142,12 @@
 			model_cost: {
 				model: full.model || "",
 				effort: full.effort || "max",
-				judge_model: full.judge_model || "",
+				roles: {
+					gate: roleDraft(full, "gate"),
+					reflector: roleDraft(full, "reflector"),
+					judge: roleDraft(full, "judge"),
+					utility: roleDraft(full, "utility"),
+				},
 				max_budget_usd: typeof full.max_budget_usd === "number" ? full.max_budget_usd : 0,
 				timeout_minutes: typeof full.timeout_minutes === "number" ? full.timeout_minutes : 240,
 			},
@@ -154,6 +180,17 @@
 	}
 
 	// Translate a section's draft into the PUT payload slice the backend expects.
+	function rolePayload(r) {
+		var t = r.timeout_seconds;
+		return {
+			model: typeof r.model === "string" && r.model.trim() ? r.model.trim() : null,
+			effort: typeof r.effort === "string" && r.effort ? r.effort : null,
+			// A typed 0 stays 0 so the schema rejects it loudly instead of the
+			// page silently reading it as inherit.
+			timeout_seconds: typeof t === "number" ? t : null,
+		};
+	}
+
 	function draftToPutPayload(sectionKey, draft) {
 		if (sectionKey === "identity") {
 			return {
@@ -167,7 +204,12 @@
 			return {
 				model: draft.model.trim(),
 				effort: draft.effort,
-				judge_model: draft.judge_model.trim() ? draft.judge_model.trim() : null,
+				roles: {
+					gate: rolePayload(draft.roles.gate),
+					reflector: rolePayload(draft.roles.reflector),
+					judge: rolePayload(draft.roles.judge),
+					utility: rolePayload(draft.roles.utility),
+				},
 				max_budget_usd: Number(draft.max_budget_usd),
 				timeout_minutes: Number(draft.timeout_minutes),
 			};
@@ -280,13 +322,14 @@
 		);
 	}
 
-	function numberInputHtml(path, value, sectionKey, min, max, step) {
+	function numberInputHtml(path, value, sectionKey, min, max, step, placeholder) {
 		return (
 			'<input class="dash-input" type="number" data-section="' + esc(sectionKey) + '" data-path="' + esc(path) + '"' +
 			' value="' + esc(value == null ? "" : String(value)) + '"' +
 			(min != null ? ' min="' + min + '"' : "") +
 			(max != null ? ' max="' + max + '"' : "") +
 			(step != null ? ' step="' + step + '"' : "") +
+			(placeholder ? ' placeholder="' + esc(placeholder) + '"' : "") +
 			'>'
 		);
 	}
@@ -365,21 +408,81 @@
 		) + renderInlineErrors("identity", errs);
 	}
 
+	function renderLoadWarningsNotice() {
+		if (!state.loadWarnings || state.loadWarnings.length === 0) return "";
+		var lines = state.loadWarnings.map(function (w) { return esc(w); }).join("<br>");
+		return '<div class="dash-alert dash-alert-warning" style="margin-bottom: var(--space-4);">' +
+			'<div>' + lines + '</div></div>';
+	}
+
+	function effectiveCellHtml(role) {
+		var r = state.resolved && state.resolved[role];
+		if (!r) return '<span class="dash-table-cell-muted">-</span>';
+		var text = esc(r.model) + " / " + esc(r.effort);
+		if (r.model_from === "judge_model") {
+			// Legacy top-level judge_model still in phantom.yaml; the next
+			// save moves it into the judge row.
+			text += ' <span class="dash-table-cell-muted">(legacy judge_model)</span>';
+		}
+		return text;
+	}
+
+	function renderRolesTable() {
+		var d = state.sections.model_cost.draft.roles;
+		var main = state.resolved && state.resolved.main;
+		var mainModel = main ? main.model : "";
+		var mainEffort = main ? main.effort : "";
+		var head = ["Role", "Model", "Effort", "Timeout (seconds)", "Effective"].map(function (h) {
+			return '<th class="dash-table-head-cell">' + esc(h) + '</th>';
+		}).join("");
+		var rows = ROLE_KEYS.map(function (role) {
+			var rd = d[role];
+			var res = state.resolved && state.resolved[role];
+			var timeoutPlaceholder = res && typeof res.timeout_seconds === "number" ? String(res.timeout_seconds) : "";
+			var effortOptions = [{ value: "", label: mainEffort ? "Inherit (" + mainEffort + ")" : "Inherit" }].concat(EFFORT_CHOICES);
+			return (
+				'<tr class="dash-table-row">' +
+				'<td class="dash-table-cell">' + esc(ROLE_LABELS[role]) + '</td>' +
+				'<td class="dash-table-cell">' +
+				textInputHtml("roles." + role + ".model", rd.model, "model_cost", mainModel || "inherit the main model") +
+				'</td>' +
+				'<td class="dash-table-cell">' +
+				selectHtml("roles." + role + ".effort", rd.effort, effortOptions, "model_cost") +
+				'</td>' +
+				'<td class="dash-table-cell">' +
+				numberInputHtml("roles." + role + ".timeout_seconds", rd.timeout_seconds, "model_cost", 1, null, "1", timeoutPlaceholder) +
+				'</td>' +
+				'<td class="dash-table-cell dash-table-cell-muted">' + effectiveCellHtml(role) + '</td>' +
+				'</tr>'
+			);
+		}).join("");
+		var provider = state.providerType ? esc(state.providerType) : "the provider";
+		return (
+			'<div class="dash-field">' +
+			'<label class="dash-field-label">Helper roles</label>' +
+			'<div class="dash-table-wrap">' +
+			'<table class="dash-table">' +
+			'<thead class="dash-table-head"><tr>' + head + '</tr></thead>' +
+			'<tbody>' + rows + '</tbody>' +
+			'</table>' +
+			'</div>' +
+			'<p class="dash-field-hint">Empty cells inherit the main model and effort, and the role\u2019s default timeout. ' +
+			'Model ids are sent to ' + provider + ' exactly as written.</p>' +
+			'</div>'
+		);
+	}
+
 	function renderModelCost() {
 		var d = state.sections.model_cost.draft;
 		var errs = state.sections.model_cost.errors;
-		// If the stored model is not in the known list, render a free-form input.
-		var known = MODEL_CHOICES.some(function (c) { return c.value === d.model; });
-		var modelControl = known
-			? selectHtml("model", d.model, MODEL_CHOICES.concat([{ value: d.model === "" ? "claude-opus-4-7" : d.model, label: "Custom: type in the override field" }]), "model_cost")
-			: textInputHtml("model", d.model, "model_cost", "claude-opus-4-7");
-		var judgeChoices = [{ value: "", label: "Same as main agent" }].concat(MODEL_CHOICES);
+		var main = state.resolved && state.resolved.main;
 		return (
+			renderLoadWarningsNotice() +
 			'<div class="dash-form">' +
 			fieldBlock(
 				'Model',
-				modelControl,
-				'Claude model id the agent runs. Unknown values fall back to a free-form input.',
+				textInputHtml("model", d.model, "model_cost", main ? main.model : ""),
+				'Model id the main agent runs. Unknown ids pass through to the provider unchanged.',
 				"err-model_cost-model"
 			) +
 			fieldBlock(
@@ -388,12 +491,7 @@
 				'SDK effort knob. <code>max</code> is the default; <code>low</code> is the cheapest.',
 				"err-model_cost-effort"
 			) +
-			fieldBlock(
-				'Judge model',
-				selectHtml("judge_model", d.judge_model || "", judgeChoices, "model_cost"),
-				'Model used by evolution judges. A cheaper judge model lets Phantom evolve often without spending Opus dollars.',
-				"err-model_cost-judge_model"
-			) +
+			renderRolesTable() +
 			fieldBlock(
 				'Max budget (USD)',
 				numberInputHtml("max_budget_usd", d.max_budget_usd, "model_cost", 0, 100000, "0.01"),
@@ -422,20 +520,20 @@
 			fieldBlock(
 				'Reflection',
 				selectHtml("reflection_enabled", d.reflection_enabled, REFLECTION_CHOICES, "evolution"),
-				'Whether the reflection subprocess runs between sessions. Requires restart.',
+				'Whether the reflection subprocess runs between sessions. Takes effect immediately.',
 				"err-evolution-reflection_enabled"
 			) +
 			fieldBlock(
 				'Cadence (minutes)',
 				numberInputHtml("cadence_minutes", d.cadence_minutes, "evolution", 1, 10080, "1") +
 					'<div style="margin-top: var(--space-2); display: flex; flex-wrap: wrap; gap: 6px;">' + presetChips + '</div>',
-				'How often the evolution queue drains and reflection runs. Saves to <code>phantom-config/meta/evolution.json</code>; restart required for the running cadence to pick up the new value.',
+				'How often the evolution queue drains and reflection runs. Takes effect immediately.',
 				"err-evolution-cadence_minutes"
 			) +
 			fieldBlock(
 				'Demand trigger depth',
 				numberInputHtml("demand_trigger_depth", d.demand_trigger_depth, "evolution", 1, 1000, "1"),
-				'When this many sessions queue up, an immediate drain fires instead of waiting for the cadence window.',
+				'When this many sessions queue up, an immediate drain fires instead of waiting for the cadence window. Takes effect immediately.',
 				"err-evolution-demand_trigger_depth"
 			) +
 			'</div>'
@@ -943,7 +1041,14 @@
 	function setDraftValue(sectionKey, path, value) {
 		var draft = state.sections[sectionKey].draft;
 		if (draft == null) return;
-		draft[path] = value;
+		// Dotted paths (roles.gate.model) walk nested objects in the draft.
+		var parts = path.split(".");
+		var obj = draft;
+		for (var i = 0; i < parts.length - 1; i++) {
+			if (obj[parts[i]] == null) return;
+			obj = obj[parts[i]];
+		}
+		obj[parts[parts.length - 1]] = value;
 	}
 
 	function wireInputs() {
@@ -1069,6 +1174,15 @@
 		state.sections[sectionKey].errors = errs;
 	}
 
+	// Sections whose save reaches the running process without a restart
+	// (step 9 wiring; until then the labels still say applies live per the
+	// spec's section button table). Toast text follows the same split.
+	var LIVE_SAVE_SECTIONS = { model_cost: true, evolution: true, permissions: true };
+
+	function sectionMeta(sectionKey) {
+		return SECTIONS.find(function (m) { return m.key === sectionKey; });
+	}
+
 	function saveSection(sectionKey) {
 		var sec = state.sections[sectionKey];
 		if (!sec || !isSectionDirty(sectionKey) || sec.saving) return;
@@ -1082,7 +1196,16 @@
 				if (res && res.config) {
 					hydrate(res.config, { last_modified_at: new Date().toISOString(), last_modified_by: "user" });
 				}
-				ctx.toast("success", "Saved", SECTIONS.find(function (m) { return m.key === sectionKey; }).title + " updated.");
+				if (res && res.resolved) state.resolved = res.resolved;
+				if (res && res.provider_type !== undefined) state.providerType = res.provider_type;
+				var meta = sectionMeta(sectionKey);
+				var toastTitle = LIVE_SAVE_SECTIONS[sectionKey] ? "Saved and applied" : "Saved. Restart to apply";
+				ctx.toast("success", toastTitle, (meta ? meta.title : sectionKey) + " updated.");
+				// Each loader/saver warning surfaces as its own warning toast.
+				var warnings = (res && res.warnings) || [];
+				warnings.forEach(function (w) {
+					ctx.toast("warning", "Warning", w);
+				});
 				// Refresh audit drawer if it has been expanded at least once.
 				if (state.audit.loaded) loadAudit();
 				render();
@@ -1200,6 +1323,9 @@
 			.then(function (res) {
 				if (!res || !res.config) throw new Error("Missing config in response");
 				hydrate(res.config, res.audit || {});
+				state.resolved = res.resolved || null;
+				state.providerType = res.provider_type || null;
+				state.loadWarnings = Array.isArray(res.warnings) ? res.warnings.slice() : [];
 				state.avatar.displayName = res.config.name || "";
 				state.loading = false;
 				render();

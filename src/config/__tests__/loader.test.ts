@@ -479,3 +479,90 @@ provider:
 		}
 	});
 });
+
+describe("roles block", () => {
+	test("a roles block parses with per-role overrides", () => {
+		const path = writeYaml(
+			"roles.yaml",
+			`
+name: test
+model: glm-5.3-flash
+effort: max
+roles:
+  gate:
+    effort: low
+    timeout_seconds: 120
+  reflector:
+    effort: high
+    timeout_seconds: 900
+  judge:
+    model: glm-4.7-flash
+    effort: medium
+    timeout_seconds: 180
+  utility:
+    effort: low
+`,
+		);
+		try {
+			const config = loadConfig(path);
+			expect(config.roles?.gate).toEqual({ effort: "low", timeout_seconds: 120 });
+			expect(config.roles?.reflector).toEqual({ effort: "high", timeout_seconds: 900 });
+			expect(config.roles?.judge).toEqual({ model: "glm-4.7-flash", effort: "medium", timeout_seconds: 180 });
+			expect(config.roles?.utility).toEqual({ effort: "low" });
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("a typo inside roles fails config load instead of silently defaulting", () => {
+		const path = writeYaml(
+			"roles-typo.yaml",
+			`
+name: test
+roles:
+  gate:
+    effrot: low
+`,
+		);
+		try {
+			expect(() => loadConfig(path)).toThrow(/roles\.gate/);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("an unknown role name inside roles fails config load", () => {
+		const path = writeYaml(
+			"roles-unknown.yaml",
+			`
+name: test
+roles:
+  gtae:
+    effort: low
+`,
+		);
+		try {
+			expect(() => loadConfig(path)).toThrow(/roles/);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("legacy judge_model still parses", () => {
+		const path = writeYaml(
+			"judge-model.yaml",
+			`
+name: test
+model: glm-5.3-flash
+judge_model: glm-4.7-flash
+`,
+		);
+		try {
+			const config = loadConfig(path);
+			expect(config.judge_model).toBe("glm-4.7-flash");
+			expect(config.roles).toBeUndefined();
+		} finally {
+			cleanup();
+		}
+	});
+});

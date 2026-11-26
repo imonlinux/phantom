@@ -1,6 +1,32 @@
 import { z } from "zod";
 import { ProviderSchema } from "./providers.ts";
 
+export const EffortSchema = z.enum(["low", "medium", "high", "max"]);
+
+export type EffortLevel = z.infer<typeof EffortSchema>;
+
+// Per-role overrides for the helper subprocesses (gate, reflector, judge,
+// utility). Any key left out inherits from the top-level model and effort;
+// timeout_seconds falls back to the per-role default in model-roles.ts.
+// Strict on purpose: a typo like `effrot:` must fail config load, not
+// silently fall back to defaults.
+export const RoleConfigSchema = z
+	.object({
+		model: z.string().min(1).optional(),
+		effort: EffortSchema.optional(),
+		timeout_seconds: z.number().int().positive().optional(),
+	})
+	.strict();
+
+export const ModelRolesSchema = z
+	.object({
+		gate: RoleConfigSchema.optional(),
+		reflector: RoleConfigSchema.optional(),
+		judge: RoleConfigSchema.optional(),
+		utility: RoleConfigSchema.optional(),
+	})
+	.strict();
+
 export const PeerConfigSchema = z.object({
 	url: z.string().url(),
 	token: z.string().min(1),
@@ -26,9 +52,8 @@ export const PermissionsConfigSchema = z
 // Operator-tunable evolution cadence. `reflection_enabled` mirrors the enum at
 // `config/evolution.yaml:reflection.enabled`; the two other knobs mirror the
 // runtime overlay at `phantom-config/meta/evolution.json`. The phantom-config
-// endpoint is responsible for writing the cadence overlay AND updating the
-// running EvolutionCadence instance via setCadenceConfig() so changes are
-// live without a restart.
+// endpoint writes both files; the running cadence and reflection flags only
+// pick up new values on restart.
 export const EvolutionUiConfigSchema = z
 	.object({
 		reflection_enabled: z.enum(["auto", "always", "never"]).default("auto"),
@@ -57,16 +82,21 @@ export const PhantomConfigSchema = z.object({
 	port: z.number().int().min(1).max(65535).default(3100),
 	role: z.string().min(1).default("swe"),
 	model: z.string().min(1).default("claude-opus-4-7"),
-	// Optional override for the model used by evolution judges. Defaults to `model` when omitted
-	// so a single-model deployment "just works". Lets operators run a cheaper model for judging
-	// while keeping a more capable model for the primary agent.
+	// Deprecated. Superseded by `roles.judge.model`. Still parsed for
+	// backward compatibility: when roles.judge.model is unset, judge_model
+	// serves as the judge role model and the boot log says so. Remove it
+	// from phantom.yaml once roles.judge.model is set.
 	judge_model: z.string().min(1).optional(),
+	// Per-role model, effort and timeout overrides for the helper
+	// subprocesses (gate, reflector, judge, utility). Omitted keys inherit
+	// from the top-level model and effort. Unknown keys fail config load.
+	roles: ModelRolesSchema.optional(),
 	// Provider selection. Defaults to { type: "anthropic" }, which is identical in behavior to
 	// omitting the block entirely and matches every deployment that existed before Phase 2.
 	// The effective env vars are computed by buildProviderEnv() in config/providers.ts and
 	// merged into the Agent SDK subprocess environment at query() time.
 	provider: ProviderSchema,
-	effort: z.enum(["low", "medium", "high", "max"]).default("max"),
+	effort: EffortSchema.default("max"),
 	max_budget_usd: z.number().min(0).default(0),
 	timeout_minutes: z.number().min(1).default(240),
 	peers: z.record(z.string(), PeerConfigSchema).optional(),

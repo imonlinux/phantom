@@ -19,6 +19,7 @@ import { createTelegramInteractionFactory } from "./channels/telegram-interactio
 import { TelegramChannel } from "./channels/telegram.ts";
 import { WebhookChannel } from "./channels/webhook.ts";
 import { loadChannelsConfig, loadConfig } from "./config/loader.ts";
+import { describeModelRoles, modelRoleWarnings } from "./config/model-roles.ts";
 import { installShutdownHandlers, installUnhandledRejectionGuard, onShutdown } from "./core/graceful.ts";
 import {
 	setChannelHealthProvider,
@@ -83,6 +84,10 @@ async function main(): Promise<void> {
 
 	const config = loadConfig();
 	console.log(`[phantom] Config loaded: ${config.name} (${config.model}, effort: ${config.effort})`);
+	console.log(`[phantom] models: ${describeModelRoles(config).join(" ")}`);
+	for (const warning of modelRoleWarnings(config)) {
+		console.log(`[phantom] ${warning}`);
+	}
 
 	// Load channels config early for scheduler initialization
 	const channelsConfig = loadChannelsConfig();

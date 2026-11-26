@@ -479,6 +479,26 @@ describe("phantom-config API", () => {
 		expect(after).toContain("enabled: false");
 	});
 
+	test("PUT channels.nextcloud.enabled=true reaches channels.yaml", async () => {
+		// Spec 4.11 defect 2: the fifth toggle was accepted by the PUT schema
+		// and then dropped by applyPatch, the merged copy and planWrites.
+		const res = await handleUiRequest(
+			req("/ui/api/phantom-config", {
+				method: "PUT",
+				body: JSON.stringify({ channels: { nextcloud: { enabled: true } } }),
+			}),
+		);
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as {
+			config: { channels: { nextcloud: { enabled: boolean }; slack: { enabled: boolean } } };
+		};
+		expect(body.config.channels.nextcloud.enabled).toBe(true);
+		// The untouched channels keep their state.
+		expect(body.config.channels.slack.enabled).toBe(true);
+		const after = parseYaml(readFileSync(channelsYamlPath, "utf-8")) as { nextcloud?: { enabled: boolean } };
+		expect(after.nextcloud?.enabled).toBe(true);
+	});
+
 	test("PUT memory.episode_limit writes config/memory.yaml and preserves collections block", async () => {
 		// The handler reads relative path "config/memory.yaml", and the test
 		// cwd is tmpDir from beforeEach.

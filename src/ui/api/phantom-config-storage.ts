@@ -297,6 +297,7 @@ export function applyPatch(
 		channels: {
 			slack: { ...current.channels.slack },
 			telegram: { ...current.channels.telegram },
+			nextcloud: { ...current.channels.nextcloud },
 			email: { ...current.channels.email },
 			webhook: { ...current.channels.webhook },
 		},
@@ -367,7 +368,7 @@ export function applyPatch(
 	}
 
 	if (patch.channels) {
-		for (const ch of ["slack", "telegram", "email", "webhook"] as const) {
+		for (const ch of ["slack", "telegram", "nextcloud", "email", "webhook"] as const) {
 			const entry = patch.channels[ch];
 			if (entry?.enabled === undefined) continue;
 			const prev = current.channels[ch].enabled;
@@ -468,7 +469,7 @@ export function planWrites(
 	}
 
 	const channels: Record<string, unknown> = { ...previous.channels };
-	for (const ch of ["slack", "telegram", "email", "webhook"] as const) {
+	for (const ch of ["slack", "telegram", "nextcloud", "email", "webhook"] as const) {
 		const existing = (channels[ch] as Record<string, unknown> | undefined) ?? {};
 		channels[ch] = { ...existing, enabled: merged.channels[ch].enabled };
 	}

@@ -85,11 +85,10 @@ ZAI_API_KEY=your-zai-key
 Then add this to `phantom.yaml`:
 
 ```yaml
+model: glm-5.3-flash
 provider:
   type: zai
   api_key_env: ZAI_API_KEY
-  model_mappings:
-    sonnet: glm-5.1
 ```
 
 See [docs/providers.md](providers.md) for the full provider reference.
@@ -124,7 +123,7 @@ PHANTOM_MODEL=claude-opus-4-7
 ```
 
 - `PHANTOM_NAME` - What your Phantom calls itself. Default: `phantom`.
-- `PHANTOM_MODEL` - The Claude model. Options: `claude-opus-4-7` (default, recommended), `claude-sonnet-4-6` (lower cost), `claude-opus-4-6` (previous frontier).
+- `PHANTOM_MODEL` - The provider's own model id: `claude-opus-4-7` on Anthropic (default), `glm-5.3-flash` on Z.AI, the id your endpoint serves elsewhere. A `[1m]` suffix declares a one-million-token context window.
 
 Everything else in `.env.example` has sensible defaults. You can leave the rest commented out.
 

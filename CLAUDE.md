@@ -44,13 +44,13 @@ If you find yourself writing a function that does something the agent can do bet
 
 ```bash
 bun install                          # Install dependencies
-bun test                             # Run 2,263 tests. 13 failures are a known baseline (migrate/batch-processor/init/prompt-assembler suites); parity with baseline is the bar, plus 0 new failures.
+bun test                             # Record the pass and fail counts on your machine first. Those numbers are the bar: parity with the baseline, plus 0 new failures. The failure count depends on environment and order (missing data/ directory, per-directory isolation), so do not hardcode one.
 bun run src/index.ts                 # Start the server
 bun run src/cli/main.ts init --yes   # Initialize config (reads env vars)
 bun run src/cli/main.ts doctor       # Check all subsystems
 bun run src/cli/main.ts status       # Quick one-liner status
-bun run lint                         # Biome check (~167 pre-existing diagnostics; do not add new ones)
-bun run typecheck                    # tsc --noEmit (~114 pre-existing errors, mostly narrow Telegraf/Slack test typings; do not add new ones)
+bun run lint                         # Biome check. Record the diagnostic count on your machine, then add zero.
+bun run typecheck                    # tsc --noEmit. Record the error count on your machine, then add zero.
 
 # Chat UI (separate build)
 cd chat-ui && bun install            # Install chat-ui dependencies
@@ -108,7 +108,7 @@ src/
     consolidation.ts    # Session-end memory extraction
   evolution/
     engine.ts           # Self-evolution orchestrator (gate, queue, cadence wiring)
-    gate.ts             # Step 1: Haiku fire/skip decision per session
+    gate.ts             # Step 1: fire/skip decision per session
     queue.ts            # Step 2: persistent SQLite queue with bounded retries
     cadence.ts          # Step 3: serialized drains (cron + demand trigger)
     batch-processor.ts  # Drain batching and disposition routing
@@ -116,7 +116,6 @@ src/
     invariant-check.ts  # Step 5: deterministic post-write validation
     contrast-judge.ts   # Flag-gated evidence check on predicted effects
     versioning.ts       # Snapshots, versions, rollback
-    judge-models.ts     # Sonnet is the default judge; Opus is opt-in
   mcp/
     server.ts           # MCP Streamable HTTP server
     tools-universal.ts  # 8 universal MCP tools
@@ -161,7 +160,9 @@ docs/                   # Documentation (architecture, channels, mcp, security, 
 
 Message flow: Slack message -> SlackChannel adapter -> ChannelRouter -> SessionManager (find/create session) -> PromptAssembler (base + role + evolved config + memory context) -> AgentRuntime.query() (Opus 4.7 with full tools) -> response -> ChannelRouter -> Slack thread reply. Web chat uses the same flow: POST /chat/sessions/:id/message -> SSE stream of wire frames -> React client renders in real time. Two separate transcripts (wire-format message store for the client, SDK conversation for the agent) are kept in sync.
 
-After each session: a Haiku gate decides fire or skip, rows queue in SQLite, and the cadence drains the queue into a reflection subprocess (Agent SDK) that rewrites phantom-config/ under a deterministic invariant check: commit and bump the version on pass, restore the snapshot on fail. An optional contrast judge (off by default) can vet each change's declared predicted effect against the real diff.
+After each session: the gate decides fire or skip, rows queue in SQLite, and the cadence drains the queue into a reflection subprocess (Agent SDK) that rewrites phantom-config/ under a deterministic invariant check: commit and bump the version on pass, restore the snapshot on fail. An optional contrast judge (off by default) can vet each change's declared predicted effect against the real diff.
+
+Every LLM call site (main agent, gate, reflector, judge, utility) resolves its model, effort, and timeout through the role resolver in `src/config/model-roles.ts`; no call site hardcodes a Claude model name, and `provider.model_mappings` serves only the subagent alias names. See [docs/providers.md](docs/providers.md) under Roles for the design and examples.
 
 MCP flow: External client -> /mcp endpoint -> bearer auth -> MCP Server -> tool execution (some route through AgentRuntime for full Opus brain).
 
@@ -169,7 +170,7 @@ MCP flow: External client -> /mcp endpoint -> bearer auth -> MCP Server -> tool 
 
 **Qdrant over LanceDB:** WAL durability with crash recovery. Native hybrid search (dense + BM25 sparse vectors). Named vectors for separate embedding spaces. Mmap mode for low memory. TypeScript REST client works with Bun (no NAPI addon risk).
 
-**Sonnet as default judge model:** The evolution pipeline uses Sonnet as the default judge model for safety-critical gates. Cross-model evaluation avoids self-enhancement bias: the main agent runs on Opus, so judges run on Sonnet. Operators may opt into Opus judges for deeper reasoning at higher cost. Safety/constitution gates use triple-judge minority veto (one dissent blocks the change).
+**Roles over fixed judge tiers:** Helper call sites (gate, reflector, judge, utility) resolve model, effort, and timeout from the `roles:` block in `phantom.yaml`. Anything unset inherits the top-level `model` and `effort`, so the operator decides where helper work runs. Operators who want cross-model evaluation set a cheaper or different model per role explicitly, for example a Haiku gate under Opus; the code no longer assumes it.
 
 **Factory pattern for MCP servers:** The SDK connects each MCP server instance to one transport and rejects reuse. In-process MCP servers must be recreated per query() call. The registries they wrap are singletons, but the MCP server wrapper is new each time.
 

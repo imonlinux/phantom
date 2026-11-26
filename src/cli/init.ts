@@ -4,6 +4,11 @@ import { parseArgs } from "node:util";
 import YAML from "yaml";
 import { hashTokenSync } from "../mcp/config.ts";
 
+// The model is the provider's own id. Non-Anthropic providers are sent the
+// name verbatim, so asking for a Claude id here would put a wrong model on
+// the wire.
+export const MODEL_PROMPT = "Model (the provider's own model id, e.g. claude-opus-4-7 for Anthropic)";
+
 type InitAnswers = {
 	name: string;
 	role: string;
@@ -224,7 +229,7 @@ export async function runInit(args: string[]): Promise<void> {
 				port: values.port
 					? Number.parseInt(values.port, 10)
 					: Number.parseInt(await prompt(rl, "HTTP port", "3100"), 10),
-				model: await prompt(rl, "Model (claude-opus-4-7, claude-sonnet-4-6, claude-opus-4-6)", "claude-opus-4-7"),
+				model: await prompt(rl, MODEL_PROMPT, "claude-opus-4-7"),
 			};
 
 			console.log("\nSlack setup (optional, press Enter to skip):");

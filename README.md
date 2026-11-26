@@ -91,15 +91,13 @@ Switching providers is two lines of YAML:
 
 ```yaml
 # phantom.yaml
-model: claude-opus-4-7
+model: glm-5.3-flash
 provider:
   type: zai
   api_key_env: ZAI_API_KEY
-  model_mappings:
-    sonnet: glm-5.1
 ```
 
-Set `ZAI_API_KEY` in `.env`, restart, done. Both the main agent and every evolution judge flow through the chosen provider from that point on. The tools are the same, the memory is the same, the self-evolution pipeline is the same. Only the brain changes.
+Set `model` to the provider's own id and `ZAI_API_KEY` in `.env`, restart, done. The main agent and every helper role flow through the chosen provider from that point on. The tools are the same, the memory is the same, the self-evolution pipeline is the same. Only the brain changes.
 
 Anthropic stays the default. Existing deployments continue to work with no configuration changes. See [docs/providers.md](docs/providers.md) for the full reference.
 

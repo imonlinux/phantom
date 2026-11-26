@@ -39,14 +39,10 @@ Z.AI provides an Anthropic Messages API compatible endpoint at `https://api.z.ai
 
 ```yaml
 # phantom.yaml
-model: claude-sonnet-4-6
+model: glm-5.3-flash
 provider:
   type: zai
   api_key_env: ZAI_API_KEY
-  model_mappings:
-    opus: glm-5.1
-    sonnet: glm-5.1
-    haiku: glm-4.5-air
 ```
 
 ```bash
@@ -54,7 +50,7 @@ provider:
 ZAI_API_KEY=<your-zai-key>
 ```
 
-Both the main agent and every evolution judge route through Z.AI. The `claude-sonnet-4-6` model name is translated to `glm-5.1` on the wire by the `model_mappings` block.
+Both the main agent and every helper role route through Z.AI. `model` is the id Z.AI serves.
 
 ### Ollama (local, free)
 
@@ -62,13 +58,9 @@ Run any GGUF model on your own GPU. No API key needed.
 
 ```yaml
 # phantom.yaml
-model: claude-sonnet-4-6
+model: qwen3-coder:32b
 provider:
   type: ollama
-  model_mappings:
-    opus: qwen3-coder:32b
-    sonnet: qwen3-coder:32b
-    haiku: qwen3-coder:14b
 ```
 
 Ollama must be running at `http://localhost:11434` (the preset default). The model must support function calling to work with Phantom's agent loop.
@@ -79,12 +71,10 @@ For organizations running their own inference clusters.
 
 ```yaml
 # phantom.yaml
-model: claude-sonnet-4-6
+model: your-model-name
 provider:
   type: vllm
   base_url: http://your-vllm-server:8000
-  model_mappings:
-    sonnet: your-model-name
   timeout_ms: 300000  # local models can be slow on first call
 ```
 
@@ -96,12 +86,10 @@ Access 100+ models through a single OpenRouter key.
 
 ```yaml
 # phantom.yaml
-model: claude-sonnet-4-6
+model: anthropic/claude-sonnet-4.5
 provider:
   type: openrouter
   api_key_env: OPENROUTER_API_KEY
-  model_mappings:
-    sonnet: anthropic/claude-sonnet-4.5
 ```
 
 ### LiteLLM (proxy)
@@ -110,7 +98,7 @@ Run a local LiteLLM proxy to bridge OpenAI, Gemini, and other formats.
 
 ```yaml
 # phantom.yaml
-model: claude-sonnet-4-6
+model: openai/gpt-4o-mini
 provider:
   type: litellm
   api_key_env: LITELLM_KEY
@@ -123,7 +111,7 @@ For any Anthropic Messages API compatible proxy (LM Studio, custom internal gate
 
 ```yaml
 # phantom.yaml
-model: claude-sonnet-4-6
+model: your-model-name
 provider:
   type: custom
   base_url: https://your-proxy.internal/anthropic
@@ -137,9 +125,9 @@ provider:
 | `type` | enum | `anthropic` | One of the supported provider types |
 | `base_url` | URL | preset default | Override the endpoint URL |
 | `api_key_env` | string | preset default | Name of the env var holding the credential |
-| `model_mappings.opus` | string | none | Concrete model ID for the opus tier |
-| `model_mappings.sonnet` | string | none | Concrete model ID for the sonnet tier |
-| `model_mappings.haiku` | string | none | Concrete model ID for the haiku tier |
+| `model_mappings.opus` | string | none | Used by the CLI for the alias names in subagent frontmatter. Not used by Phantom's own calls |
+| `model_mappings.sonnet` | string | none | Used by the CLI for the alias names in subagent frontmatter. Not used by Phantom's own calls |
+| `model_mappings.haiku` | string | none | Used by the CLI for the alias names in subagent frontmatter. Not used by Phantom's own calls |
 | `disable_betas` | boolean | preset default | Sets `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`. Defaulted true for every non-anthropic preset. |
 | `timeout_ms` | number | none | Sets `API_TIMEOUT_MS` for slow local inference |
 
@@ -159,24 +147,66 @@ These are applied on top of the YAML-loaded config during startup.
 
 The Claude Agent SDK runs as a subprocess. The SDK's bundled `cli.js` reads `ANTHROPIC_BASE_URL` and the `ANTHROPIC_DEFAULT_*_MODEL` aliases at call time. When `ANTHROPIC_BASE_URL` points at a non-Anthropic host, all Messages API requests go there instead.
 
-The `provider:` block is translated into those environment variables by `buildProviderEnv()` in [`src/config/providers.ts`](../src/config/providers.ts). The resulting map is merged into both the main agent query and the evolution judge query, so changing providers flips both tiers in lockstep.
+The `provider:` block is translated into those environment variables by `buildProviderEnv()` in [`src/config/providers.ts`](../src/config/providers.ts). The resulting map is merged into the main agent query and every helper query, so changing providers flips all of them in lockstep.
 
-## Why keep a Claude model name in `model:`?
+## Which model id to use
 
-The bundled `cli.js` has hardcoded model-name arrays for capability detection (thinking tokens, effort levels, compaction, etc.). Passing a literal `glm-5.1` as the model can break those checks. The recommended pattern is:
+Set `model:` to the provider's own id: `claude-opus-4-7` on Anthropic, `glm-5.3-flash` on Z.AI, the id your endpoint serves elsewhere.
 
-1. Set `model: claude-sonnet-4-6` (or Opus) in `phantom.yaml` so `cli.js` treats the call as a known Claude model
-2. Set `model_mappings.sonnet: glm-5.1` in the provider block so the wire call goes to GLM-5.1
+The bundled `cli.js` applies two conservative defaults for a name it does not recognize: an effort of `max` is sent as `high`, and the context window is assumed to be 200,000 tokens. For a model with a larger window, add a `[1m]` suffix:
 
-This is the same pattern Z.AI's own documentation recommends.
+```yaml
+model: glm-5.4[1m]
+```
+
+The suffix declares a one-million-token context window and is stripped before the request, so the wire name stays `glm-5.4`.
+
+Subagent frontmatter can still use the short alias names (`opus`, `sonnet`, `haiku`). `provider.model_mappings` resolves those aliases for the CLI. Phantom's own calls never use it.
+
+## Roles
+
+Five call sites use a model: the main agent itself, and four helpers. Each helper role can pin its own model, effort, and timeout. Any key a role leaves out inherits the top-level value.
+
+| Role | Covers | `model` default | `effort` default | `timeout_seconds` default |
+|---|---|---|---|---|
+| `main` | The agent itself (two call sites) | top-level `model` | top-level `effort` | none, the session timeout applies |
+| `gate` | Per-session fire-or-skip decision | top-level `model` | top-level `effort` | 120 |
+| `reflector` | One memory drain | top-level `model` | top-level `effort` | 900 |
+| `judge` | The contrast judge | top-level `model` | top-level `effort` | 180 |
+| `utility` | Scheduler description parser, session titles | top-level `model` | top-level `effort` | 120 |
+
+A production Z.AI deployment runs every role on the main model and dials effort per role:
+
+```yaml
+model: glm-5.3-flash
+effort: max
+
+roles:
+  gate:      { effort: low,    timeout_seconds: 120 }
+  reflector: { effort: high,   timeout_seconds: 900 }
+  judge:     { effort: medium, timeout_seconds: 180 }
+  utility:   { effort: low,    timeout_seconds: 120 }
+```
+
+On Anthropic, set a cheap gate and judges so helpers do not run on Opus:
+
+```yaml
+model: claude-opus-4-7
+effort: max
+roles:
+  gate:      { model: claude-haiku-4-5,  effort: low }
+  judge:     { model: claude-sonnet-4-6, effort: low }
+  utility:   { model: claude-haiku-4-5,  effort: low }
+```
+
+A fresh install with no `roles` block runs every role on the main model at the main effort. Top-level `judge_model` is deprecated; `roles.judge.model` replaces it.
+
+Roles can also be set on the Settings page under "Models and cost". Those saves apply without a restart and warn if a role would send a Claude id to a non-Anthropic provider.
 
 ## Troubleshooting
 
 **Phantom responds but the logs show Claude-shaped costs.**
 The bundled `cli.js` calculates `total_cost_usd` from its local Claude pricing table based on the model name string. Cost reporting is not provider-aware, so the logged cost will look like Claude pricing even when the request went to Z.AI or another provider. The actual charge on your provider's bill will differ.
-
-**Auto mode judges fall back to heuristic mode.**
-`resolveJudgeMode` in auto mode enables LLM judges when any of these are true: (a) a non-anthropic provider is configured, (b) `provider.base_url` is set, (c) `ANTHROPIC_API_KEY` is present, or (d) `~/.claude/.credentials.json` exists. If none hold, judges run in heuristic mode. Set `judges.enabled: always` in `config/evolution.yaml` to force LLM judges on.
 
 **Third-party proxy rejects a beta header.**
 `disable_betas: true` is already the default for every non-anthropic preset, which sets `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`. If you still see beta header errors, explicitly set `disable_betas: true` on your provider block to make sure it overrides any custom `disable_betas: false`.

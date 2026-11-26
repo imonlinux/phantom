@@ -335,4 +335,9 @@ describe("phantom init --yes (environment-aware)", () => {
 		const config = YAML.parse(raw);
 		expect(config.effort).toBe("high");
 	});
+
+	test("model prompt asks for the provider's own model id", async () => {
+		const { MODEL_PROMPT } = await import("../init.ts");
+		expect(MODEL_PROMPT).toContain("provider's own model id");
+	});
 });

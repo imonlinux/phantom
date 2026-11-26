@@ -6,6 +6,17 @@ effort: max
 max_budget_usd: 0
 timeout_minutes: 240
 
+# Per-role model, effort and timeout. Any key a role leaves out inherits the
+# top-level model and effort. Timeouts default per role (gate/utility/judge
+# 120s/120s/180s, reflector 900s) and can be pinned with timeout_seconds.
+# Also editable on the Settings page; those saves apply without a restart.
+#
+# roles:
+#   gate:      { model: claude-haiku-4-5,  effort: low }
+#   reflector: { effort: high,   timeout_seconds: 900 }
+#   judge:     { model: claude-sonnet-4-6, effort: low }
+#   utility:   { model: claude-haiku-4-5,  effort: low }
+
 # Peer Phantom connections (other Phantoms this instance can query via MCP)
 # peers:
 #   swe-phantom:
@@ -18,21 +29,23 @@ timeout_minutes: 240
 #     description: "Data Analyst Phantom"
 
 # Provider selection. Defaults to Anthropic. Uncomment and customize to use
-# a different backend. Both the main agent and every LLM judge flow through
+# a different backend. The main agent and every helper role flow through
 # the chosen provider; authentication happens at the env var named below.
+# Set model: to the provider's own id (glm-5.3-flash on Z.AI).
 #
 # provider:
 #   type: anthropic            # anthropic | zai | openrouter | vllm | ollama | litellm | custom
 #   # api_key_env: ANTHROPIC_API_KEY
 #
-# Example: GLM-5.1 via Z.AI's Anthropic-compatible API (15x cheaper than Opus)
+# Example: GLM via Z.AI's Anthropic-compatible API (15x cheaper than Opus).
+# model_mappings serves only the short alias names in subagent frontmatter.
 # provider:
 #   type: zai
 #   api_key_env: ZAI_API_KEY
 #   model_mappings:
-#     opus: glm-5.1
-#     sonnet: glm-5.1
-#     haiku: glm-4.5-air
+#     opus: glm-5.3
+#     sonnet: glm-5.3
+#     haiku: glm-5.3-flash
 #
 # Example: Local vLLM server hosting any OpenAI-compatible model
 # provider:

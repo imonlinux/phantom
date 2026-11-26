@@ -333,7 +333,11 @@ describe("Versioning", () => {
 			expect(migrated.version).toBe(12);
 			expect(migrated.session_ids).toEqual(["session-old-1"]);
 			expect(migrated.drain_id).toBe("legacy-session-old-1");
-			expect(migrated.tier).toBe("skip");
+			// No tier on the raw row: reads leave it absent instead of
+			// inventing "skip", which would misread a real drain as a no-op.
+			expect(migrated.tier).toBeUndefined();
+			expect(migrated.model).toBeUndefined();
+			expect(migrated.effort).toBeUndefined();
 			expect(migrated.status).toBe("ok");
 			expect(migrated.changes_applied).toBe(2);
 			expect(migrated.details).toHaveLength(2);
@@ -349,7 +353,8 @@ describe("Versioning", () => {
 				version: 30,
 				drain_id: "batch-abc-xyz",
 				session_ids: ["s1", "s2"],
-				tier: "sonnet",
+				model: "glm-5.3",
+				effort: "high",
 				status: "ok",
 				changes_applied: 1,
 				details: [
@@ -359,6 +364,9 @@ describe("Versioning", () => {
 						summary: "added rails 8 fact",
 						rationale: "drain=batch-abc-xyz sessions=2",
 						session_ids: ["s1", "s2"],
+						predicted_effect: "Agent cites rails 8 when discussing the operator's stack.",
+						motivation: "domain",
+						scope: "knowledge",
 					},
 				],
 			};
@@ -367,10 +375,70 @@ describe("Versioning", () => {
 			if (!migrated) return;
 			expect(migrated.drain_id).toBe("batch-abc-xyz");
 			expect(migrated.session_ids).toEqual(["s1", "s2"]);
-			expect(migrated.tier).toBe("sonnet");
+			// Step 6 rows carry model/effort, not tier.
+			expect(migrated.tier).toBeUndefined();
+			expect(migrated.model).toBe("glm-5.3");
+			expect(migrated.effort).toBe("high");
 			expect(migrated.status).toBe("ok");
 			expect(migrated.details[0].type).toBe("edit");
 			expect(migrated.details[0].summary).toBe("added rails 8 fact");
+			// Evidence-standard fields survive the read round-trip.
+			expect(migrated.details[0].predicted_effect).toBe("Agent cites rails 8 when discussing the operator's stack.");
+			expect(migrated.details[0].motivation).toBe("domain");
+			expect(migrated.details[0].scope).toBe("knowledge");
+		});
+
+		test("model, effort, predicted_effect, motivation and scope survive a read", () => {
+			const raw = {
+				timestamp: "2026-04-14T10:00:00Z",
+				version: 31,
+				drain_id: "batch-latest",
+				session_ids: ["s9"],
+				model: "claude-sonnet-4-6",
+				effort: "medium",
+				status: "ok",
+				changes_applied: 1,
+				details: [
+					{
+						file: "strategies/tool-preferences.md",
+						type: "edit",
+						summary: "prefer gh CLI over curl for GitHub API calls",
+						rationale: "drain=batch-latest sessions=1",
+						session_ids: ["s9"],
+						predicted_effect: "Agent reaches for gh before curl on GitHub API tasks.",
+						motivation: "agentic",
+						scope: "operational",
+					},
+				],
+			};
+			const migrated = migrateOldLogEntry(raw);
+			expect(migrated).not.toBeNull();
+			if (!migrated) return;
+			expect(migrated.model).toBe("claude-sonnet-4-6");
+			expect(migrated.effort).toBe("medium");
+			expect(migrated.tier).toBeUndefined();
+			expect(migrated.details[0].predicted_effect).toBe("Agent reaches for gh before curl on GitHub API tasks.");
+			expect(migrated.details[0].motivation).toBe("agentic");
+			expect(migrated.details[0].scope).toBe("operational");
+		});
+
+		test("an invalid effort string on a row degrades to undefined instead of throwing", () => {
+			const raw = {
+				timestamp: "2026-04-14T10:00:00Z",
+				version: 32,
+				drain_id: "batch-weird",
+				session_ids: ["s1"],
+				model: "glm-5.3",
+				effort: "maximum",
+				status: "ok",
+				changes_applied: 0,
+				details: [],
+			};
+			const migrated = migrateOldLogEntry(raw);
+			expect(migrated).not.toBeNull();
+			if (!migrated) return;
+			expect(migrated.model).toBe("glm-5.3");
+			expect(migrated.effort).toBeUndefined();
 		});
 
 		test("getEvolutionLog reads a mixed file with both shapes interleaved", () => {

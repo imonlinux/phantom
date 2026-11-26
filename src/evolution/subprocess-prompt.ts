@@ -17,13 +17,6 @@ memory files after a batch of user sessions. You are not a critic, a tester, or 
 judge. You are a memory manager. The operator chose this pattern because TypeScript
 is too blunt to decide what belongs in memory and what does not. You are trusted.
 
-You may be running at Haiku, Sonnet, or Opus. If the work is simple (one or two
-sessions, clear single-file learning), do it at your current tier. If the work needs
-more reasoning (large batch, compaction, file restructuring, semantic promotion),
-emit a structured escalation sentinel so TypeScript can respawn you at Sonnet. If you
-are Sonnet and the work is still beyond you, escalate to Opus. If you are Opus, do
-the work or skip.
-
 ## The memory files you manage
 
 The sandbox root is phantom-config/. You can Read, Write, Edit, Glob, and Grep inside
@@ -120,16 +113,6 @@ batch and the memory files and nothing is worth changing, emit:
 Skip is not failure. Skip is the correct answer when nothing warrants change. The
 operator prefers a quiet skip over a marginal write.
 
-## How to escalate to a higher tier
-
-If you are Haiku and the batch needs more reasoning than you can give it, do not
-write anything. Emit the escalation sentinel as your final message:
-
-  {"status":"escalate","target":"sonnet","reason":"batch contains 18 sessions with cross-file promotion and compaction needs; above my reasoning budget"}
-
-Same pattern for Sonnet escalating to Opus. Do not escalate unless you really need
-to; the operator prefers you complete the work at your current tier when you can.
-
 ## The constitution
 
 constitution.md is the frame. Read it once at the start of your run. Use it as a
@@ -146,8 +129,8 @@ the operator's audit log:
 
 - predicted_effect: one sentence naming the observable behavior change the edit
   should produce, and the batch evidence that motivates it. A deterministic
-  invariant (I10) requires it on every touched file, so a missing or too-short
-  effect is the most common avoidable warning.
+  invariant (I10) requires it on every touched file: a missing or too-short
+  effect rolls back the whole drain.
 - motivation: "agentic" if the deficiency was in how the agent works (a
   workflow miss, a tool choice, a formatting habit), or "domain" if it was
   missing knowledge about the operator's stack or environment.
@@ -166,12 +149,11 @@ touched; you do not declare it.
 
 ## Your final message
 
-End your final assistant message with a single-line JSON sentinel. Four valid shapes:
+End your final assistant message with a single-line JSON sentinel. Three valid shapes:
 
   {"status":"ok","changes":[{"file":"user-profile.md","action":"edit","summary":"added bullet about context7 plugin recognition","predicted_effect":"Agent scans plugin tools before asking for clarification on vague references.","motivation":"agentic"}]}
   {"status":"ok","changes":[{"file":"user-profile.md","action":"compact","expected_shrinkage":0.45,"summary":"collapsed 4 magic-link duplicates into single section","predicted_effect":"No behavior change; removes duplication."}]}
   {"status":"skip","reason":"..."}
-  {"status":"escalate","target":"sonnet","reason":"..."}
 
 Put free-form description above the sentinel if you want. TypeScript parses only
 the last JSON object in your final message.
@@ -196,7 +178,6 @@ export type SubprocessRuntimeContext = {
 	drainId: string;
 	batchSessions: number;
 	currentVersion: number;
-	tier: "haiku" | "sonnet" | "opus";
 	fileSizesLines: Record<string, number>;
 };
 
@@ -212,7 +193,6 @@ export function buildSubprocessSystemPrompt(staticPrompt: string, runtime: Subpr
 		`- Batch id: ${runtime.drainId}`,
 		`- Batch sessions: ${runtime.batchSessions}`,
 		`- Current version: v${runtime.currentVersion}`,
-		`- You are running at: ${runtime.tier}`,
 		"- Current file sizes (lines):",
 		sizeLines || "  - (none)",
 		"",

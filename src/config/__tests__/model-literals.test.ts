@@ -22,9 +22,9 @@ const PATTERN = /claude-(haiku|sonnet|opus|fable|mythos)-\d/;
 
 const PERMANENT_ALLOWLIST = new Set(["src/agent/thinking-config.ts", "src/config/schemas.ts", "src/cli/init.ts"]);
 
-// Temporary until step 6 deletes TIER_MODELS (reflector de-tiering), and
-// step 7 sources the phantom-config-storage.ts defaults from the schema.
-const TEMPORARY_ALLOWLIST = new Set(["src/evolution/reflection-subprocess.ts", "src/ui/api/phantom-config-storage.ts"]);
+// Temporary until step 7 sources the phantom-config-storage.ts defaults
+// from the schema.
+const TEMPORARY_ALLOWLIST = new Set(["src/ui/api/phantom-config-storage.ts"]);
 
 function walkTsFiles(dir: string, srcRoot: string): string[] {
 	const entries: string[] = [];

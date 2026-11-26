@@ -92,6 +92,9 @@ function calculateRollingRate(count: number, total: number): number {
 export function emptyReflectionStats(): ReflectionStats {
 	return {
 		drains: 0,
+		stage_reflector_runs: 0,
+		timeout_reflector: 0,
+		escalate_unsupported: 0,
 		stage_haiku_runs: 0,
 		stage_sonnet_runs: 0,
 		stage_opus_runs: 0,

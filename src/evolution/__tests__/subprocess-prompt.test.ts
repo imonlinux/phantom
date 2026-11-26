@@ -33,10 +33,11 @@ describe("REFLECTION_SUBPROCESS_PROMPT", () => {
 		expect(REFLECTION_SUBPROCESS_PROMPT).toContain("Never write to constitution.md");
 	});
 
-	test("names the three tiers so the agent knows its capacity", () => {
-		expect(REFLECTION_SUBPROCESS_PROMPT).toContain("Haiku");
-		expect(REFLECTION_SUBPROCESS_PROMPT).toContain("Sonnet");
-		expect(REFLECTION_SUBPROCESS_PROMPT).toContain("Opus");
+	test("carries no tier names or escalation ladder (one model, one pass)", () => {
+		expect(REFLECTION_SUBPROCESS_PROMPT).not.toContain("Haiku");
+		expect(REFLECTION_SUBPROCESS_PROMPT).not.toContain("Sonnet");
+		expect(REFLECTION_SUBPROCESS_PROMPT).not.toContain("Opus");
+		expect(REFLECTION_SUBPROCESS_PROMPT).not.toContain("escalate");
 	});
 
 	test("repeats the skip default three times in different framings", () => {
@@ -45,10 +46,11 @@ describe("REFLECTION_SUBPROCESS_PROMPT", () => {
 		expect(REFLECTION_SUBPROCESS_PROMPT).toContain("default answer is skip");
 	});
 
-	test("teaches the sentinel shapes", () => {
+	test("teaches the three valid sentinel shapes (no escalate)", () => {
 		expect(REFLECTION_SUBPROCESS_PROMPT).toContain(`"status":"ok"`);
 		expect(REFLECTION_SUBPROCESS_PROMPT).toContain(`"status":"skip"`);
-		expect(REFLECTION_SUBPROCESS_PROMPT).toContain(`"status":"escalate"`);
+		expect(REFLECTION_SUBPROCESS_PROMPT).not.toContain(`"status":"escalate"`);
+		expect(REFLECTION_SUBPROCESS_PROMPT).toContain("Three valid shapes");
 	});
 
 	test("teaches the promotion rule (fix for the 100% user-profile appends pathology)", () => {
@@ -83,19 +85,18 @@ describe("REFLECTION_SUBPROCESS_PROMPT", () => {
 });
 
 describe("buildSubprocessSystemPrompt", () => {
-	test("prepends a runtime header with batch and tier facts", () => {
+	test("prepends a runtime header with batch facts and no tier line", () => {
 		const result = buildSubprocessSystemPrompt(REFLECTION_SUBPROCESS_PROMPT, {
 			drainId: "batch-abc",
 			batchSessions: 5,
 			currentVersion: 42,
-			tier: "haiku",
 			fileSizesLines: { "user-profile.md": 56 },
 		});
 		expect(result).toContain("Batch id: batch-abc");
 		expect(result).toContain("Batch sessions: 5");
 		expect(result).toContain("Current version: v42");
-		expect(result).toContain("You are running at: haiku");
 		expect(result).toContain("user-profile.md: 56");
+		expect(result).not.toContain("You are running at:");
 	});
 
 	test("appends the teaching prompt verbatim below the header", () => {
@@ -103,7 +104,6 @@ describe("buildSubprocessSystemPrompt", () => {
 			drainId: "d",
 			batchSessions: 1,
 			currentVersion: 0,
-			tier: "sonnet",
 			fileSizesLines: {},
 		});
 		expect(result.endsWith("\nBODY")).toBe(true);
@@ -114,7 +114,6 @@ describe("buildSubprocessSystemPrompt", () => {
 			drainId: "d",
 			batchSessions: 0,
 			currentVersion: 0,
-			tier: "opus",
 			fileSizesLines: { "zebra.md": 1, "alpha.md": 2 },
 		});
 		expect(result.indexOf("alpha.md")).toBeLessThan(result.indexOf("zebra.md"));
@@ -125,7 +124,6 @@ describe("buildSubprocessSystemPrompt", () => {
 			drainId: "d",
 			batchSessions: 0,
 			currentVersion: 0,
-			tier: "haiku",
 			fileSizesLines: {},
 		});
 		expect(result).toContain("(none)");

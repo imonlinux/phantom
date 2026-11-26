@@ -47,19 +47,24 @@ describe("Phase 3 evolution types are structurally consistent", () => {
 		expect(r.changes_rejected).toHaveLength(0);
 	});
 
-	test("EvolutionLogEntry carries the drain_id and tier", () => {
+	test("EvolutionLogEntry carries drain_id, model and effort (tier is legacy-optional)", () => {
 		const entry: EvolutionLogEntry = {
 			timestamp: "t",
 			version: 1,
 			drain_id: "batch-abc",
 			session_ids: ["s1"],
-			tier: "haiku",
+			model: "glm-5.3",
+			effort: "max",
 			status: "ok",
 			changes_applied: 1,
 			details: [],
 		};
 		expect(entry.drain_id).toBe("batch-abc");
-		expect(entry.tier).toBe("haiku");
+		expect(entry.model).toBe("glm-5.3");
+		expect(entry.effort).toBe("max");
+		// Pre-rollout rows keep their tier on read; new rows omit it.
+		const legacy: EvolutionLogEntry = { ...entry, tier: "haiku", model: undefined, effort: undefined };
+		expect(legacy.tier).toBe("haiku");
 	});
 
 	test("SubprocessSentinel allows the three top-level status shapes", () => {
@@ -75,12 +80,12 @@ describe("Phase 3 evolution types are structurally consistent", () => {
 		expect([ok, okCompact, skip, escalate]).toHaveLength(4);
 	});
 
-	test("ReflectionSubprocessResult carries the incrementRetryOnFailure flag", () => {
+	test("ReflectionSubprocessResult carries model, effort and the retry flag", () => {
 		const r: ReflectionSubprocessResult = {
 			drainId: "d",
 			status: "ok",
-			tier: "haiku",
-			escalatedFromTier: null,
+			model: "glm-5.3",
+			effort: "max",
 			version: 1,
 			changes: [],
 			invariantHardFailures: [],
@@ -92,11 +97,17 @@ describe("Phase 3 evolution types are structurally consistent", () => {
 			statsDelta: {},
 		};
 		expect(r.incrementRetryOnFailure).toBe(false);
+		expect(r.model).toBe("glm-5.3");
 	});
 
-	test("ReflectionStats carries all tier and escalation counters", () => {
+	test("ReflectionStats carries the reflector counters plus the legacy tier keys", () => {
 		const keys: Array<keyof ReflectionStats> = [
 			"drains",
+			// Step 6 reflector counters (one model, one pass).
+			"stage_reflector_runs",
+			"timeout_reflector",
+			"escalate_unsupported",
+			// Legacy tier keys stay so mergeStats keeps merging old metrics.json.
 			"stage_haiku_runs",
 			"stage_sonnet_runs",
 			"stage_opus_runs",
@@ -105,6 +116,7 @@ describe("Phase 3 evolution types are structurally consistent", () => {
 			"escalation_cap_hit",
 			"status_ok",
 			"status_skip",
+			"status_escalate_cap",
 			"sigkill_before_write",
 			"sigkill_mid_write",
 			"timeout_haiku",
@@ -118,6 +130,9 @@ describe("Phase 3 evolution types are structurally consistent", () => {
 			"changes_operational",
 			"changes_knowledge",
 			"predicted_effect_missing",
+			"contrast_runs",
+			"contrast_rejected",
+			"contrast_errors",
 			"files_touched",
 		];
 		// If any key disappears from the type this line fails compilation.

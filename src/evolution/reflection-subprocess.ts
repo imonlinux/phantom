@@ -3,11 +3,14 @@ import { dirname, join } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentRuntime } from "../agent/runtime.ts";
 import { getThinkingConfig } from "../agent/thinking-config.ts";
+import { resolveModelRole } from "../config/model-roles.ts";
 import { buildProviderEnv } from "../config/providers.ts";
+import { PhantomConfigSchema } from "../config/schemas.ts";
+import type { EffortLevel } from "../config/schemas.ts";
 import type { PhantomConfig } from "../config/types.ts";
+import type { EvolutionConfig } from "./config.ts";
 import { loadContrastJudgeConfig } from "./contrast-config.ts";
 import { runContrastJudge } from "./contrast-judge.ts";
-import type { EvolutionConfig } from "./config.ts";
 import { runInvariantCheck } from "./invariant-check.ts";
 import type { QueuedSession } from "./queue.ts";
 import { REFLECTION_SUBPROCESS_PROMPT, buildSubprocessSystemPrompt } from "./subprocess-prompt.ts";
@@ -15,7 +18,6 @@ import type {
 	EvolutionLogEntry,
 	ReflectionStats,
 	ReflectionSubprocessResult,
-	ReflectionTier,
 	SubprocessSentinel,
 	VersionChange,
 } from "./types.ts";
@@ -32,59 +34,11 @@ import type { DirectorySnapshot } from "./versioning.ts";
 // Phase 3 reflection subprocess entry point.
 //
 // The Cardinal Rule for this file: every line is plumbing. The agent inside
-// the SDK subprocess decides what to learn, what to compact, when to skip,
-// whether to promote between files, and which model tier to run at. This
-// module does NOT classify content, NOT pick a tier based on batch size,
-// NOT pre-filter observations. It snapshots, spawns, parses the sentinel,
+// the SDK subprocess decides what to learn, what to compact, and when to
+// skip. This module does NOT classify content, NOT choose the model (the
+// configured reflector role does, via resolveModelRole), and NOT
+// pre-filter observations. It snapshots, spawns, parses the sentinel,
 // byte-compares the post state, commits or rolls back.
-
-// Provider-aware timeout defaults. Different LLM providers have different
-// latency characteristics; these defaults are tuned for known providers.
-// Operators can override in config/evolution.yaml under judge_timeouts_ms.
-function getProviderDefaultTimeouts(providerType: string): Record<ReflectionTier, number> {
-	// Z.AI GLM-4.5-Air is ~4x slower than Anthropic Claude
-	if (providerType === "zai") {
-		return {
-			haiku: 240_000,
-			sonnet: 360_000,
-			opus: 600_000,
-		};
-	}
-	// Default for Anthropic and all other providers
-	return {
-		haiku: 60_000,
-		sonnet: 180_000,
-		opus: 300_000,
-	};
-}
-
-/**
- * Resolve judge timeouts from config with provider-aware fallback.
- * Explicit config values override defaults; missing tiers fall back to
- * provider-specific defaults based on phantom.yaml:provider.type.
- */
-export function resolveTimeouts(
-	config: EvolutionConfig,
-	phantomConfig: PhantomConfig | null,
-): Record<ReflectionTier, number> {
-	const providerType = phantomConfig?.provider?.type ?? "anthropic";
-	const defaults = getProviderDefaultTimeouts(providerType);
-	const explicit = config.judge_timeouts_ms;
-
-	return {
-		haiku: explicit?.haiku ?? defaults.haiku,
-		sonnet: explicit?.sonnet ?? defaults.sonnet,
-		opus: explicit?.opus ?? defaults.opus,
-	};
-}
-
-// Temporary literals: judge-models.ts is deleted at step 3 while TIER_MODELS
-// survives until step 6 (reflector de-tiering) removes it entirely.
-const TIER_MODELS: Record<ReflectionTier, string> = {
-	haiku: "claude-haiku-4-5",
-	sonnet: "claude-sonnet-4-6",
-	opus: "claude-opus-4-7",
-};
 
 function emptyStatsDelta(): Partial<ReflectionStats> {
 	return { drains: 1 };
@@ -123,7 +77,10 @@ export type SimulatedMessage =
 	| { type: "error"; error: string };
 
 export type SpawnQueryInput = {
-	tier: ReflectionTier;
+	/** Model for this run, resolved from the configured reflector role. */
+	model: string;
+	/** Effort for this run, resolved from the configured reflector role. */
+	effort: EffortLevel;
 	drainId: string;
 	batch: QueuedSession[];
 	config: EvolutionConfig;
@@ -163,14 +120,18 @@ export async function runReflectionSubprocess(input: ReflectionSubprocessInput):
 	const drainId = `batch-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
 	const stats: Partial<ReflectionStats> = emptyStatsDelta();
 
-	// Resolve timeouts from config with provider-aware fallback
-	const tierTimeouts = resolveTimeouts(input.config, input.phantomConfig);
+	// Model, effort and timeout come from the configured reflector role,
+	// resolved against the live config at call time. A null phantomConfig
+	// (tests, early boot) resolves against the schema defaults; only
+	// resolveModelRole's fields matter here, so the required operator
+	// fields (name) are filled with placeholders for that parse.
+	const resolved = resolveModelRole(input.phantomConfig ?? PhantomConfigSchema.parse({ name: "phantom" }), "reflector");
 
 	const baseResult: ReflectionSubprocessResult = {
 		drainId,
 		status: "skip",
-		tier: "haiku",
-		escalatedFromTier: null,
+		model: resolved.model,
+		effort: resolved.effort,
 		version: readVersion(input.config).version,
 		changes: [],
 		invariantHardFailures: [],
@@ -196,31 +157,29 @@ export async function runReflectionSubprocess(input: ReflectionSubprocessInput):
 	// Stage 2: snapshot the pre-state for rollback and invariant comparison.
 	const snapshot = snapshotDirectory(input.config);
 
-	const runTier = async (
-		tier: ReflectionTier,
-		escalatedFrom: ReflectionTier | null,
-	): Promise<ReflectionSubprocessResult> => {
-		bumpTierStat(stats, tier);
+	const runReflect = async (): Promise<ReflectionSubprocessResult> => {
+		stats.stage_reflector_runs = (stats.stage_reflector_runs ?? 0) + 1;
 
-		// Build the tier-stamped system prompt. Runtime context carries
-		// plain facts (batch id, current version, file sizes) so the agent
-		// can calibrate expectations before reading the real files.
+		// Build the system prompt. Runtime context carries plain facts
+		// (batch id, current version, file sizes) so the agent can
+		// calibrate expectations before reading the real files.
 		const fileSizes = computeFileSizes(snapshot);
 		const systemPrompt = buildSubprocessSystemPrompt(REFLECTION_SUBPROCESS_PROMPT, {
 			drainId,
 			batchSessions: input.batch.length,
 			currentVersion: snapshot.version.version,
-			tier,
 			fileSizesLines: fileSizes,
 		});
 
 		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), tierTimeouts[tier]);
+		const timeoutMs = resolved.timeoutMs;
+		const timer = timeoutMs !== null ? setTimeout(() => controller.abort(), timeoutMs) : null;
 		const runner: QueryRunner = runnerOverride ?? defaultRunner;
 		let queryResult: SpawnQueryResult;
 		try {
 			queryResult = await runner({
-				tier,
+				model: resolved.model,
+				effort: resolved.effort,
 				drainId,
 				batch: input.batch,
 				config: input.config,
@@ -240,7 +199,7 @@ export async function runReflectionSubprocess(input: ReflectionSubprocessInput):
 				error: msg,
 			};
 		} finally {
-			clearTimeout(timer);
+			if (timer !== null) clearTimeout(timer);
 		}
 
 		addCost(stats, queryResult.costUsd);
@@ -252,15 +211,13 @@ export async function runReflectionSubprocess(input: ReflectionSubprocessInput):
 			const hadWrites = directoryChanged(snapshot, input.config);
 			if (hadWrites) {
 				restoreSnapshot(input.config, snapshot);
-				if (queryResult.timedOut) bumpTimeout(stats, tier);
+				if (queryResult.timedOut) stats.timeout_reflector = (stats.timeout_reflector ?? 0) + 1;
 				else stats.sigkill_mid_write = (stats.sigkill_mid_write ?? 0) + 1;
 			} else {
-				if (queryResult.timedOut) bumpTimeout(stats, tier);
+				if (queryResult.timedOut) stats.timeout_reflector = (stats.timeout_reflector ?? 0) + 1;
 				else stats.sigkill_before_write = (stats.sigkill_before_write ?? 0) + 1;
 			}
 			baseResult.status = "skip"; // treated as a transient skip by caller
-			baseResult.tier = tier;
-			baseResult.escalatedFromTier = escalatedFrom;
 			baseResult.error = queryResult.error ?? (queryResult.timedOut ? "timeout" : "sigkill");
 			baseResult.incrementRetryOnFailure = false;
 			cleanupStaging(batchPath);
@@ -277,7 +234,7 @@ export async function runReflectionSubprocess(input: ReflectionSubprocessInput):
 			// unrecoverable. The sample is the model's own reflection output,
 			// capped at 400 chars.
 			console.warn(
-				`[evolution] sentinel parse failed drain=${drainId} tier=${tier} ` +
+				`[evolution] sentinel parse failed drain=${drainId} model=${resolved.model} ` +
 					`chars=${queryResult.responseText.length} ` +
 					`hasStatusAnchor=${/\{\s*"status"\s*:/.test(queryResult.responseText)} ` +
 					`sample="${sentinelFailureSample(queryResult.responseText)}"`,
@@ -292,8 +249,6 @@ export async function runReflectionSubprocess(input: ReflectionSubprocessInput):
 			// poisons the row instead of retrying forever.
 			restoreSnapshot(input.config, snapshot);
 			baseResult.status = "skip";
-			baseResult.tier = tier;
-			baseResult.escalatedFromTier = escalatedFrom;
 			baseResult.error = "sentinel parse failed";
 			baseResult.incrementRetryOnFailure = true;
 			cleanupStaging(batchPath);
@@ -302,28 +257,20 @@ export async function runReflectionSubprocess(input: ReflectionSubprocessInput):
 		}
 		const effectiveSentinel: SubprocessSentinel = sentinel;
 
-		// Escalate path. Restore any partial writes and respawn at the
-		// target tier. One escalation per stage, capped at Opus.
+		// Escalate sentinel: the tier ladder is gone, so escalation is not
+		// configurable. Bounded failure: restore any partial writes, count
+		// the unsupported request, and route as a skip with a retry bump so
+		// a persistently escalating batch poisons its rows instead of
+		// retrying forever.
 		if (effectiveSentinel.status === "escalate") {
-			const target: ReflectionTier | undefined = effectiveSentinel.target;
-			const next = nextEscalationTier(tier, target ?? null);
-			if (next === null) {
-				// Either we are already at Opus or the agent asked for an
-				// invalid target: cap hit.
-				restoreSnapshot(input.config, snapshot);
-				stats.escalation_cap_hit = (stats.escalation_cap_hit ?? 0) + 1;
-				baseResult.status = "escalate";
-				baseResult.tier = tier;
-				baseResult.escalatedFromTier = escalatedFrom;
-				baseResult.error = "escalation cap hit";
-				baseResult.incrementRetryOnFailure = false;
-				cleanupStaging(batchPath);
-				baseResult.durationMs = Date.now() - startedAt;
-				return baseResult;
-			}
 			restoreSnapshot(input.config, snapshot);
-			bumpEscalation(stats, tier, next);
-			return runTier(next, tier);
+			stats.escalate_unsupported = (stats.escalate_unsupported ?? 0) + 1;
+			baseResult.status = "skip";
+			baseResult.error = "reflector requested escalation, which is not configured";
+			baseResult.incrementRetryOnFailure = true;
+			cleanupStaging(batchPath);
+			baseResult.durationMs = Date.now() - startedAt;
+			return baseResult;
 		}
 
 		// Skip path. Nothing to commit.
@@ -331,8 +278,6 @@ export async function runReflectionSubprocess(input: ReflectionSubprocessInput):
 			stats.status_skip = (stats.status_skip ?? 0) + 1;
 			cleanupStaging(batchPath);
 			baseResult.status = "skip";
-			baseResult.tier = tier;
-			baseResult.escalatedFromTier = escalatedFrom;
 			baseResult.durationMs = Date.now() - startedAt;
 			return baseResult;
 		}
@@ -363,8 +308,6 @@ export async function runReflectionSubprocess(input: ReflectionSubprocessInput):
 			// in invariantHardFailures and incrementRetryOnFailure=true so the
 			// batch processor can route the rows to markFailed).
 			baseResult.status = "skip";
-			baseResult.tier = tier;
-			baseResult.escalatedFromTier = escalatedFrom;
 			baseResult.error = invariant.hardFailures.map((f) => `${f.check}: ${f.message}`).join("; ");
 			baseResult.incrementRetryOnFailure = true;
 			cleanupStaging(batchPath);
@@ -388,8 +331,6 @@ export async function runReflectionSubprocess(input: ReflectionSubprocessInput):
 			stats.status_skip = (stats.status_skip ?? 0) + 1;
 			cleanupStaging(batchPath);
 			baseResult.status = "skip";
-			baseResult.tier = tier;
-			baseResult.escalatedFromTier = escalatedFrom;
 			baseResult.durationMs = Date.now() - startedAt;
 			return baseResult;
 		}
@@ -422,7 +363,8 @@ export async function runReflectionSubprocess(input: ReflectionSubprocessInput):
 					version: snapshot.version.version,
 					drain_id: drainId,
 					session_ids: sessionIds,
-					tier,
+					model: resolved.model,
+					effort: resolved.effort,
 					status: "rejected",
 					changes_applied: 0,
 					details: changes,
@@ -437,8 +379,6 @@ export async function runReflectionSubprocess(input: ReflectionSubprocessInput):
 					stats.status_skip = (stats.status_skip ?? 0) + 1;
 					cleanupStaging(batchPath);
 					baseResult.status = "skip";
-					baseResult.tier = tier;
-					baseResult.escalatedFromTier = escalatedFrom;
 					baseResult.error = null;
 					baseResult.incrementRetryOnFailure = false;
 					baseResult.durationMs = Date.now() - startedAt;
@@ -454,7 +394,8 @@ export async function runReflectionSubprocess(input: ReflectionSubprocessInput):
 			version: nextVersion.version,
 			drain_id: drainId,
 			session_ids: sessionIds,
-			tier,
+			model: resolved.model,
+			effort: resolved.effort,
 			status: effectiveSentinel.status,
 			changes_applied: changes.length,
 			details: changes,
@@ -474,8 +415,6 @@ export async function runReflectionSubprocess(input: ReflectionSubprocessInput):
 		pruneStaging(input.config, batchPath);
 
 		baseResult.status = effectiveSentinel.status;
-		baseResult.tier = tier;
-		baseResult.escalatedFromTier = escalatedFrom;
 		baseResult.version = nextVersion.version;
 		baseResult.changes = changes;
 		baseResult.durationMs = Date.now() - startedAt;
@@ -483,7 +422,7 @@ export async function runReflectionSubprocess(input: ReflectionSubprocessInput):
 	};
 
 	try {
-		return await runTier("haiku", null);
+		return await runReflect();
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
 		try {
@@ -672,19 +611,6 @@ function isSentinelShape(value: unknown): value is SubprocessSentinel {
 	return true;
 }
 
-function nextEscalationTier(current: ReflectionTier, requested: ReflectionTier | null): ReflectionTier | null {
-	if (current === "haiku") {
-		if (requested === "sonnet" || requested === "opus" || requested === null) return requested ?? "sonnet";
-		return null;
-	}
-	if (current === "sonnet") {
-		if (requested === "opus" || requested === null) return "opus";
-		return null;
-	}
-	// Opus cannot escalate further.
-	return null;
-}
-
 function directoryChanged(snapshot: DirectorySnapshot, config: EvolutionConfig): boolean {
 	const current = snapshotDirectory(config);
 	if (current.files.size !== snapshot.files.size) return true;
@@ -707,29 +633,6 @@ function addCost(stats: Partial<ReflectionStats>, cost: number): void {
 	stats.total_cost_usd = (stats.total_cost_usd ?? 0) + cost;
 }
 
-function bumpTierStat(stats: Partial<ReflectionStats>, tier: ReflectionTier): void {
-	if (tier === "haiku") stats.stage_haiku_runs = (stats.stage_haiku_runs ?? 0) + 1;
-	else if (tier === "sonnet") stats.stage_sonnet_runs = (stats.stage_sonnet_runs ?? 0) + 1;
-	else stats.stage_opus_runs = (stats.stage_opus_runs ?? 0) + 1;
-}
-
-function bumpTimeout(stats: Partial<ReflectionStats>, tier: ReflectionTier): void {
-	if (tier === "haiku") stats.timeout_haiku = (stats.timeout_haiku ?? 0) + 1;
-	else if (tier === "sonnet") stats.timeout_sonnet = (stats.timeout_sonnet ?? 0) + 1;
-	else stats.timeout_opus = (stats.timeout_opus ?? 0) + 1;
-}
-
-function bumpEscalation(stats: Partial<ReflectionStats>, from: ReflectionTier, to: ReflectionTier): void {
-	if (from === "haiku" && to === "sonnet") {
-		stats.escalation_haiku_to_sonnet = (stats.escalation_haiku_to_sonnet ?? 0) + 1;
-	} else if (from === "haiku" && to === "opus") {
-		stats.escalation_haiku_to_sonnet = (stats.escalation_haiku_to_sonnet ?? 0) + 1;
-		stats.escalation_sonnet_to_opus = (stats.escalation_sonnet_to_opus ?? 0) + 1;
-	} else if (from === "sonnet" && to === "opus") {
-		stats.escalation_sonnet_to_opus = (stats.escalation_sonnet_to_opus ?? 0) + 1;
-	}
-}
-
 function bumpFilesTouched(stats: Partial<ReflectionStats>, changes: VersionChange[]): void {
 	if (!stats.files_touched) stats.files_touched = {};
 	for (const c of changes) {
@@ -744,10 +647,9 @@ function bumpFilesTouched(stats: Partial<ReflectionStats>, changes: VersionChang
  * signals, and returns a normalised SpawnQueryResult.
  */
 async function defaultRunner(input: SpawnQueryInput): Promise<SpawnQueryResult> {
-	const { tier, drainId, config, phantomConfig, systemPrompt, abortSignal } = input;
+	const { model, effort, drainId, config, phantomConfig, systemPrompt, abortSignal } = input;
 	const root = config.paths.config_dir;
 	const providerEnv = phantomConfig ? buildProviderEnv(phantomConfig) : {};
-	const model = TIER_MODELS[tier];
 
 	// Permission rules are anchored at cwd. Read-wide, write-narrow: the
 	// subprocess can read everything inside phantom-config (except meta and
@@ -810,6 +712,7 @@ async function defaultRunner(input: SpawnQueryInput): Promise<SpawnQueryResult> 
 			prompt: `Read ./.staging/${drainId}.jsonl and manage memory. Follow the teaching prompt. End with a sentinel.`,
 			options: {
 				model,
+				effort,
 				cwd: root,
 				additionalDirectories: [],
 				permissionMode: "bypassPermissions",

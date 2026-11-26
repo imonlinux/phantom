@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { EffortSchema } from "../config/schemas.ts";
 import type { EvolutionConfig } from "./config.ts";
 import type {
 	EvolutionLogEntry,
@@ -131,13 +132,20 @@ export function migrateOldLogEntry(raw: unknown): EvolutionLogEntry | null {
 	const details = normaliseDetails(obj.details, sessionIds);
 	const changesApplied = typeof obj.changes_applied === "number" ? obj.changes_applied : details.length;
 	const contrast = normaliseContrast(obj.contrast);
+	// Step 6 fields: model/effort ride alongside tier. Old rows simply do
+	// not have them and stay absent instead of gaining placeholder values.
+	const model = typeof obj.model === "string" ? obj.model : undefined;
+	const effortParse = typeof obj.effort === "string" ? EffortSchema.safeParse(obj.effort) : null;
+	const effort = effortParse?.success ? effortParse.data : undefined;
 
 	return {
 		timestamp,
 		version,
 		drain_id: drainId,
 		session_ids: sessionIds,
-		tier,
+		...(tier !== undefined ? { tier } : {}),
+		...(model !== undefined ? { model } : {}),
+		...(effort !== undefined ? { effort } : {}),
 		status,
 		changes_applied: changesApplied,
 		details,
@@ -161,11 +169,12 @@ function normaliseContrast(value: unknown): EvolutionLogEntry["contrast"] {
 	return { mode: v.mode, rejected: v.rejected, verdicts };
 }
 
-function normaliseTier(value: unknown): ReflectionTier | "skip" {
+function normaliseTier(value: unknown): ReflectionTier | "skip" | undefined {
 	if (value === "haiku" || value === "sonnet" || value === "opus" || value === "skip") return value;
-	// Old-shape rows have no tier field. Default to "skip" so downstream
-	// consumers do not need a special case for missing tier.
-	return "skip";
+	// Old-shape rows have no tier field and new-shape rows (step 6 onward)
+	// carry model/effort instead. Leave tier absent rather than inventing
+	// "skip", which would misread a real drain as a no-op.
+	return undefined;
 }
 
 function normaliseStatus(value: unknown): SubprocessStatus | "rejected" {
@@ -190,7 +199,25 @@ function normaliseDetails(value: unknown, sessionIds: string[]): VersionChange[]
 		const itemSessionIds = Array.isArray(obj.session_ids)
 			? obj.session_ids.filter((s): s is string => typeof s === "string")
 			: sessionIds;
-		out.push({ file, type, summary, rationale, session_ids: itemSessionIds });
+		// Evidence-standard fields (A1): pass through when present so a read
+		// round-trip keeps the audit data version.json carries.
+		const predictedEffect = typeof obj.predicted_effect === "string" ? obj.predicted_effect : undefined;
+		const motivation =
+			obj.motivation === "agentic" || obj.motivation === "domain"
+				? (obj.motivation as "agentic" | "domain")
+				: undefined;
+		const scope =
+			obj.scope === "operational" || obj.scope === "knowledge" ? (obj.scope as "operational" | "knowledge") : undefined;
+		out.push({
+			file,
+			type,
+			summary,
+			rationale,
+			session_ids: itemSessionIds,
+			...(predictedEffect !== undefined ? { predicted_effect: predictedEffect } : {}),
+			...(motivation !== undefined ? { motivation } : {}),
+			...(scope !== undefined ? { scope } : {}),
+		});
 	}
 	return out;
 }

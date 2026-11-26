@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { __setContrastJudgeForTest } from "../contrast-judge.ts";
+import { resolveModelRole } from "../../config/model-roles.ts";
+import { PhantomConfigSchema } from "../../config/schemas.ts";
 import type { EvolutionConfig } from "../config.ts";
-import { type QueuedSession } from "../queue.ts";
+import { __setContrastJudgeForTest } from "../contrast-judge.ts";
+import type { QueuedSession } from "../queue.ts";
 import {
 	type QueryRunner,
 	__setReflectionRunnerForTest,
@@ -273,40 +275,18 @@ describe("runReflectionSubprocess failure modes", () => {
 		__setReflectionRunnerForTest(runner);
 		const result = await runReflectionSubprocess({ batch: [makeQueued()], config, phantomConfig: null });
 		expect(result.incrementRetryOnFailure).toBe(false);
-		expect(result.statsDelta.timeout_haiku).toBe(1);
+		expect(result.statsDelta.timeout_reflector).toBe(1);
 	});
 
-	test("case 8: escalation cap hit when Opus also escalates", async () => {
+	test("case 8: escalate sentinel is a bounded failure (one pass, no tiers)", async () => {
 		let calls = 0;
-		const runner: QueryRunner = async (input) => {
+		const runner: QueryRunner = async () => {
 			calls += 1;
-			if (input.tier === "haiku") {
-				return {
-					responseText: '{"status":"escalate","target":"sonnet","reason":"too hard"}',
-					costUsd: 0.0002,
-					inputTokens: 50,
-					outputTokens: 10,
-					timedOut: false,
-					sigkilled: false,
-					error: null,
-				};
-			}
-			if (input.tier === "sonnet") {
-				return {
-					responseText: '{"status":"escalate","target":"opus","reason":"still too hard"}',
-					costUsd: 0.002,
-					inputTokens: 100,
-					outputTokens: 20,
-					timedOut: false,
-					sigkilled: false,
-					error: null,
-				};
-			}
 			return {
-				responseText: '{"status":"escalate","target":"opus","reason":"opus gives up"}',
-				costUsd: 0.005,
-				inputTokens: 200,
-				outputTokens: 30,
+				responseText: '{"status":"escalate","target":"sonnet","reason":"too hard"}',
+				costUsd: 0.0002,
+				inputTokens: 50,
+				outputTokens: 10,
 				timedOut: false,
 				sigkilled: false,
 				error: null,
@@ -314,9 +294,83 @@ describe("runReflectionSubprocess failure modes", () => {
 		};
 		__setReflectionRunnerForTest(runner);
 		const result = await runReflectionSubprocess({ batch: [makeQueued()], config, phantomConfig: null });
-		expect(calls).toBe(3);
-		expect(result.status).toBe("escalate");
-		expect(result.statsDelta.escalation_cap_hit).toBe(1);
+		// One pass only: there is no tier ladder to escalate through.
+		expect(calls).toBe(1);
+		expect(result.status).toBe("skip");
+		expect(result.error).toBe("reflector requested escalation, which is not configured");
+		expect(result.incrementRetryOnFailure).toBe(true);
+		expect(result.statsDelta.escalate_unsupported).toBe(1);
+		expect(result.invariantHardFailures).toEqual([]);
+		// The partial-write guard: the snapshot was restored.
+		const userProfile = readFileSync(`${TEST_DIR}/user-profile.md`, "utf-8");
+		expect(userProfile).toContain("- existing bullet.");
+		expect(result.version).toBe(0);
+	});
+
+	test("case 8b: one pass. Model and effort come from the reflector role", async () => {
+		let seenEffort: string | undefined;
+		let seenModel: string | undefined;
+		const runner: QueryRunner = async (input) => {
+			seenEffort = input.effort;
+			seenModel = input.model;
+			return {
+				responseText: '{"status":"skip","reason":"no new signal"}',
+				costUsd: 0.0001,
+				inputTokens: 10,
+				outputTokens: 5,
+				timedOut: false,
+				sigkilled: false,
+				error: null,
+			};
+		};
+		__setReflectionRunnerForTest(runner);
+		const expected = resolveModelRole(PhantomConfigSchema.parse({ name: "phantom" }), "reflector");
+		const result = await runReflectionSubprocess({ batch: [makeQueued()], config, phantomConfig: null });
+		expect(result.status).toBe("skip");
+		// Null phantomConfig resolves against schema defaults; the runner
+		// sees exactly the resolved role values.
+		expect(seenModel).toBe(expected.model);
+		expect(seenEffort).toBe(expected.effort);
+		expect(result.model).toBe(expected.model);
+		expect(result.effort).toBe(expected.effort);
+	});
+
+	test("case 8c: timeout comes from the reflector role config", async () => {
+		let abortObserved = false;
+		const runner: QueryRunner = async (input) => {
+			await new Promise<void>((resolve) => {
+				const timer = setTimeout(resolve, 5000);
+				input.abortSignal.addEventListener(
+					"abort",
+					() => {
+						abortObserved = true;
+						clearTimeout(timer);
+						resolve();
+					},
+					{ once: true },
+				);
+			});
+			return {
+				responseText: "",
+				costUsd: 0,
+				inputTokens: 0,
+				outputTokens: 0,
+				timedOut: input.abortSignal.aborted,
+				sigkilled: false,
+				error: null,
+			};
+		};
+		__setReflectionRunnerForTest(runner);
+		const cfg = PhantomConfigSchema.parse({
+			name: "phantom",
+			roles: { reflector: { model: "glm-5.3", effort: "low", timeout_seconds: 1 } },
+		});
+		const result = await runReflectionSubprocess({ batch: [makeQueued()], config, phantomConfig: cfg });
+		// The abort fired at the 1s role timeout (not the 900s default),
+		// and the drain routed it as a transient timeout.
+		expect(abortObserved).toBe(true);
+		expect(result.incrementRetryOnFailure).toBe(false);
+		expect(result.statsDelta.timeout_reflector).toBe(1);
 	});
 
 	test("case 9: malformed sentinel rolls the drain back (A1e)", async () => {

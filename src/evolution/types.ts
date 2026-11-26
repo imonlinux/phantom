@@ -5,6 +5,8 @@
 // still consumes the batch file shape and the gate tests still reference the
 // observation enum.
 
+import type { EffortLevel } from "../config/schemas.ts";
+
 export type MetricsSnapshot = {
 	session_count: number;
 	success_rate_7d: number;
@@ -81,7 +83,16 @@ export type EvolutionLogEntry = {
 	version: number;
 	drain_id: string;
 	session_ids: string[];
-	tier: ReflectionTier | "skip";
+	/**
+	 * Legacy drain tier. The tier ladder is gone (model-roles rollout step 6);
+	 * new entries carry `model` and `effort` instead. Optional so reads of
+	 * pre-rollout rows stay shape-clean, and old rows keep their value.
+	 */
+	tier?: ReflectionTier | "skip";
+	/** Model the reflector ran at, from the configured reflector role. */
+	model?: string;
+	/** Effort the reflector ran at, from the configured reflector role. */
+	effort?: EffortLevel;
 	/**
 	 * "rejected" marks a drain the A2 contrast judge declined; it produced no
 	 * version of its own (the entry reuses the pre-drain version number).
@@ -181,6 +192,15 @@ export type InvariantResult = {
  */
 export type ReflectionStats = {
 	drains: number;
+	/**
+	 * Reflectors staged in the drain. Always 1 per drain since step 6
+	 * removed the tier ladder (one pass, one model).
+	 */
+	stage_reflector_runs: number;
+	/** Reflector role timeout hits (any model). Legacy per-tier counters kept for old metrics.json merges. */
+	timeout_reflector: number;
+	/** Drains where the subprocess sent an escalate sentinel, which is a bounded failure since step 6. */
+	escalate_unsupported: number;
 	stage_haiku_runs: number;
 	stage_sonnet_runs: number;
 	stage_opus_runs: number;
@@ -229,8 +249,10 @@ export type ReflectionStats = {
 export type ReflectionSubprocessResult = {
 	drainId: string;
 	status: SubprocessStatus;
-	tier: ReflectionTier;
-	escalatedFromTier: ReflectionTier | null;
+	/** Model the reflector ran at, resolved from the configured reflector role. */
+	model: string;
+	/** Effort the reflector ran at, resolved from the configured reflector role. */
+	effort: EffortLevel;
 	version: number;
 	changes: VersionChange[];
 	invariantHardFailures: InvariantFailure[];

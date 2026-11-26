@@ -26,14 +26,12 @@ export const EvolutionConfigSchema = z.object({
 			session_log: z.string().default("phantom-config/memory/session-log.jsonl"),
 		})
 		.default({}),
-	judge_timeouts_ms: z
-		.object({
-			haiku: z.number().int().positive().optional(),
-			sonnet: z.number().int().positive().optional(),
-			opus: z.number().int().positive().optional(),
-		})
-		.optional(),
 });
+
+// Top-level keys this schema knows. Anything else in the YAML is ignored
+// by zod by default; the loader warns so a stale knob (like the removed
+// judge_timeouts_ms) never silently does nothing.
+const KNOWN_TOP_LEVEL_KEYS = new Set(["reflection", "paths"]);
 
 export type EvolutionConfig = z.infer<typeof EvolutionConfigSchema>;
 
@@ -57,6 +55,15 @@ export function loadEvolutionConfig(path?: string): EvolutionConfig {
 		const issues = result.error.issues.map((i) => `  - ${i.path.join(".")}: ${i.message}`).join("\n");
 		console.warn(`[evolution] Invalid config at ${configPath}, using defaults:\n${issues}`);
 		return EvolutionConfigSchema.parse({});
+	}
+
+	// Unknown top-level keys are silently dropped by zod; surface them so
+	// the operator knows a knob is dead rather than applied.
+	if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+		const unknown = Object.keys(parsed as Record<string, unknown>).filter((k) => !KNOWN_TOP_LEVEL_KEYS.has(k));
+		if (unknown.length > 0) {
+			console.warn(`[evolution] config/evolution.yaml has keys this version ignores: ${unknown.join(", ")}`);
+		}
 	}
 
 	return result.data;

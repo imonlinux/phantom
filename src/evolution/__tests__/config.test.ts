@@ -95,4 +95,52 @@ describe("loadEvolutionConfig", () => {
 		expect(config.reflection.enabled).toBe("auto");
 		expect(config.paths.config_dir).toBe("phantom-config");
 	});
+
+	test("warns on unknown top-level keys without failing the load", () => {
+		// A pre-step-6 evolution.yaml carries judge_timeouts_ms. The loader
+		// must keep working (defaults + known keys parsed) and tell the
+		// operator which keys this version ignores, instead of failing
+		// config load or silently dropping the block.
+		const path = `${TEST_DIR}/evolution.yaml`;
+		writeFileSync(
+			path,
+			[
+				"reflection:",
+				'  enabled: "never"',
+				"judge_timeouts_ms:",
+				"  haiku: 600000",
+				"  sonnet: 900000",
+				"  opus: 1200000",
+			].join("\n"),
+			"utf-8",
+		);
+		const logs: string[] = [];
+		const original = console.warn;
+		console.warn = (msg?: unknown) => {
+			logs.push(String(msg));
+		};
+		try {
+			const config = loadEvolutionConfig(path);
+			expect(config.reflection.enabled).toBe("never");
+			expect(logs.some((m) => m.includes("keys this version ignores") && m.includes("judge_timeouts_ms"))).toBe(true);
+		} finally {
+			console.warn = original;
+		}
+	});
+
+	test("no warning on a known-keys-only config", () => {
+		const path = `${TEST_DIR}/evolution.yaml`;
+		writeFileSync(path, 'reflection:\n  enabled: "auto"\n', "utf-8");
+		const logs: string[] = [];
+		const original = console.warn;
+		console.warn = (msg?: unknown) => {
+			logs.push(String(msg));
+		};
+		try {
+			loadEvolutionConfig(path);
+			expect(logs.some((m) => m.includes("keys this version ignores"))).toBe(false);
+		} finally {
+			console.warn = original;
+		}
+	});
 });

@@ -46,8 +46,8 @@ function baseResult(overrides: Partial<ReflectionSubprocessResult> = {}): Reflec
 	return {
 		drainId: "d1",
 		status: "ok",
-		tier: "haiku",
-		escalatedFromTier: null,
+		model: "claude-sonnet-4-6",
+		effort: "medium",
 		version: 1,
 		changes: [],
 		invariantHardFailures: [],

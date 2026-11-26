@@ -106,12 +106,47 @@ describe("evolution metrics", () => {
 		test("emptyReflectionStats initialises all fields to zero", () => {
 			const stats = emptyReflectionStats();
 			expect(stats.drains).toBe(0);
+			// Step 6 reflector counters.
+			expect(stats.stage_reflector_runs).toBe(0);
+			expect(stats.timeout_reflector).toBe(0);
+			expect(stats.escalate_unsupported).toBe(0);
+			// Legacy tier keys stay initialised for old metrics.json merges.
 			expect(stats.stage_haiku_runs).toBe(0);
 			expect(stats.total_cost_usd).toBe(0);
 			expect(stats.changes_operational).toBe(0);
 			expect(stats.changes_knowledge).toBe(0);
 			expect(stats.predicted_effect_missing).toBe(0);
 			expect(stats.files_touched).toEqual({});
+		});
+
+		test("adopts the step 6 reflector keys absent from a pre-rollout stats object", () => {
+			const config = testConfig();
+			writeFileSync(
+				`${TEST_DIR}/meta/metrics.json`,
+				JSON.stringify({
+					reflection_stats: {
+						drains: 5,
+						stage_haiku_runs: 5,
+						status_ok: 5,
+						total_cost_usd: 0.5,
+						files_touched: {},
+					},
+				}),
+				"utf-8",
+			);
+			recordReflectionRun(config, {
+				drains: 1,
+				stage_reflector_runs: 1,
+				timeout_reflector: 1,
+				escalate_unsupported: 1,
+			});
+			const metrics = JSON.parse(readFileSync(`${TEST_DIR}/meta/metrics.json`, "utf-8"));
+			expect(metrics.reflection_stats.drains).toBe(6);
+			expect(metrics.reflection_stats.stage_reflector_runs).toBe(1);
+			expect(metrics.reflection_stats.timeout_reflector).toBe(1);
+			expect(metrics.reflection_stats.escalate_unsupported).toBe(1);
+			// Legacy keys survive untouched.
+			expect(metrics.reflection_stats.stage_haiku_runs).toBe(5);
 		});
 
 		test("recordReflectionRun merges a delta into metrics.json", () => {

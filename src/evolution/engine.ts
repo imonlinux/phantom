@@ -2,6 +2,8 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { AgentRuntime } from "../agent/runtime.ts";
+import { resolveModelRole } from "../config/model-roles.ts";
+import { PhantomConfigSchema } from "../config/schemas.ts";
 import { type EvolutionConfig, loadEvolutionConfig } from "./config.ts";
 import type { GateDecision } from "./gate-types.ts";
 import { appendGateLog, decideGate, recordGateDecision } from "./gate.ts";
@@ -202,11 +204,19 @@ export class EvolutionEngine {
 	 * and the cadence deletes the queue rows via markProcessed.
 	 */
 	private disabledDrainResult(): ReflectionSubprocessResult {
+		// No SDK call happens in disabled mode, so the role is resolved
+		// against schema defaults purely to fill the result shape. Only
+		// resolveModelRole's fields matter, so the required operator
+		// fields (name) are filled with a placeholder for that parse.
+		const resolved = resolveModelRole(
+			this.runtime?.getPhantomConfig() ?? PhantomConfigSchema.parse({ name: "phantom" }),
+			"reflector",
+		);
 		return {
 			drainId: `disabled-${Date.now().toString(36)}`,
 			status: "skip",
-			tier: "haiku",
-			escalatedFromTier: null,
+			model: resolved.model,
+			effort: resolved.effort,
 			version: this.getCurrentVersion(),
 			changes: [],
 			invariantHardFailures: [],
@@ -318,7 +328,7 @@ export class EvolutionEngine {
 	private logDrainSummary(result: ReflectionSubprocessResult): void {
 		if (result.status === "ok" && result.changes.length > 0) {
 			console.log(
-				`[evolution] Applied ${result.changes.length} changes (v${result.version}) via ${result.tier}` +
+				`[evolution] Applied ${result.changes.length} changes (v${result.version}) via ${result.model} at ${result.effort}` +
 					` in ${result.durationMs}ms cost=$${result.costUsd.toFixed(4)}`,
 			);
 		} else if (result.status === "skip") {

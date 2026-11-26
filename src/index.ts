@@ -72,6 +72,7 @@ import {
 	setEvolutionEngine,
 	setEvolutionQueue,
 	setMemorySystem,
+	setPhantomConfigRef,
 	setPublicDir,
 	setSchedulerInstance,
 	setSecretSavedCallback,
@@ -144,6 +145,10 @@ async function main(): Promise<void> {
 	if (runtime.getPhantomConfig() !== config) {
 		throw new Error("AgentRuntime must hold the exact config instance returned by loadConfig()");
 	}
+	// The cost/evolution APIs read provider.type off this reference to label
+	// dollar figures. applyLiveConfig mutates the instance in place, so the
+	// reference stays live across dashboard saves without re-registration.
+	setPhantomConfigRef(config);
 
 	let evolution: EvolutionEngine | null = null;
 	let evolutionCadence: EvolutionCadence | null = null;

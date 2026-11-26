@@ -1,8 +1,15 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
+import type { PhantomConfig } from "../../../config/types.ts";
 import { MIGRATIONS } from "../../../db/schema.ts";
-import { handleUiRequest, setDashboardDb, setPublicDir } from "../../serve.ts";
+import {
+	clearPhantomConfigRefForTests,
+	handleUiRequest,
+	setDashboardDb,
+	setPhantomConfigRef,
+	setPublicDir,
+} from "../../serve.ts";
 import { createSession, revokeAllSessions } from "../../session.ts";
 
 setPublicDir(resolve(import.meta.dir, "../../../../public"));
@@ -116,6 +123,7 @@ beforeEach(() => {
 afterEach(() => {
 	db.close();
 	revokeAllSessions();
+	clearPhantomConfigRefForTests();
 });
 
 function req(path: string, init?: RequestInit): Request {
@@ -359,5 +367,46 @@ describe("cost API", () => {
 
 		const after = (db.query("SELECT COUNT(*) as n FROM cost_events").get() as { n: number }).n;
 		expect(after).toBe(1);
+	});
+
+	test("cost_basis reflects the registered config provider", async () => {
+		setPhantomConfigRef({
+			name: "test",
+			model: "glm-5.3",
+			effort: "high",
+			provider: { type: "zai" },
+		} as unknown as PhantomConfig);
+		const res = await handleUiRequest(req("/ui/api/cost"));
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as CostResponse & {
+			cost_basis: { pricing: string; provider: string; note: string };
+		};
+		expect(body.cost_basis.pricing).toBe("unknown");
+		expect(body.cost_basis.provider).toBe("zai");
+		expect(body.cost_basis.note).toContain("estimates at Anthropic list prices");
+		expect(body.cost_basis.note).toContain("zai");
+	});
+
+	test("cost_basis falls back to provider unknown when no config is registered", async () => {
+		const res = await handleUiRequest(req("/ui/api/cost"));
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as CostResponse & {
+			cost_basis: { pricing: string; provider: string };
+		};
+		expect(body.cost_basis.pricing).toBe("unknown");
+		expect(body.cost_basis.provider).toBe("unknown");
+	});
+
+	test("cost_basis is list for the anthropic provider", async () => {
+		setPhantomConfigRef({
+			name: "test",
+			model: "claude-opus-4-7",
+			effort: "medium",
+			provider: { type: "anthropic" },
+		} as unknown as PhantomConfig);
+		const res = await handleUiRequest(req("/ui/api/cost"));
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as CostResponse & { cost_basis: { pricing: string } };
+		expect(body.cost_basis.pricing).toBe("list");
 	});
 });

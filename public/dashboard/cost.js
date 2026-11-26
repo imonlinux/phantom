@@ -34,6 +34,19 @@
 		return "$" + n.toFixed(2);
 	}
 
+	// Dollar figures the API reports are priced against Anthropic list prices.
+	// When the deployment runs on another provider every figure on this page
+	// is an estimate and must say so.
+	function isEstimate() {
+		var basis = state.data && state.data.cost_basis;
+		return !!basis && basis.pricing !== "list";
+	}
+
+	function money(n) {
+		var s = formatCost(n);
+		return isEstimate() ? s + " est." : s;
+	}
+
 	function formatCostShort(n) {
 		if (typeof n !== "number" || !isFinite(n)) return "$0";
 		if (n === 0) return "$0";
@@ -197,11 +210,11 @@
 			: 0;
 		return (
 			'<div class="dash-metric-strip">' +
-			metricCard("Today", esc(formatCost(h.today)), dayDelta) +
-			metricCard("Yesterday", esc(formatCost(h.yesterday))) +
-			metricCard("This week", esc(formatCost(h.this_week)), weekDelta) +
-			metricCard("This month", esc(formatCost(h.this_month)), esc("avg " + formatCost(avgDaily) + "/d")) +
-			metricCard("All time", esc(formatCost(h.all_time))) +
+			metricCard("Today", esc(money(h.today)), dayDelta) +
+			metricCard("Yesterday", esc(money(h.yesterday))) +
+			metricCard("This week", esc(money(h.this_week)), weekDelta) +
+			metricCard("This month", esc(money(h.this_month)), esc("avg " + money(avgDaily) + "/d")) +
+			metricCard("All time", esc(money(h.all_time))) +
 			'</div>'
 		);
 	}
@@ -373,7 +386,7 @@
 				'<span class="dash-breakdown-swatch" data-series-idx="' + (modelIdx[r.model] || 0) + '"></span>' +
 				'<span class="dash-table-cell-mono">' + esc(modelLabel(r.model)) + '</span>' +
 				'</td>' +
-				'<td class="dash-table-cell dash-table-cell-numeric">' + esc(formatCost(r.cost_usd)) + '</td>' +
+				'<td class="dash-table-cell dash-table-cell-numeric">' + esc(money(r.cost_usd)) + '</td>' +
 				'<td class="dash-table-cell dash-table-cell-numeric">' + esc((r.pct * 100).toFixed(1) + "%") + '</td>' +
 				'</tr>'
 			);
@@ -404,8 +417,8 @@
 			return (
 				'<tr class="dash-table-row">' +
 				'<td class="dash-table-cell">' + channelCell(r.channel_id) + '</td>' +
-				'<td class="dash-table-cell dash-table-cell-numeric">' + esc(formatCost(r.cost_usd)) + '</td>' +
-				'<td class="dash-table-cell dash-table-cell-numeric">' + esc(formatCost(r.avg_per_session)) + '</td>' +
+				'<td class="dash-table-cell dash-table-cell-numeric">' + esc(money(r.cost_usd)) + '</td>' +
+				'<td class="dash-table-cell dash-table-cell-numeric">' + esc(money(r.avg_per_session)) + '</td>' +
 				'</tr>'
 			);
 		}).join("");
@@ -429,7 +442,7 @@
 				'<tr class="dash-table-row" data-clickable="true" data-session-key="' + esc(r.session_key) + '" data-session-key-encoded="' + esc(keyAttr) + '" tabindex="0" role="button" aria-label="Open session ' + esc(r.session_key) + '">' +
 				'<td class="dash-table-cell">' + channelCell(r.channel_id) + '</td>' +
 				'<td class="dash-table-cell dash-table-cell-mono">' + conversationCell(r) + '</td>' +
-				'<td class="dash-table-cell dash-table-cell-numeric">' + esc(formatCost(r.total_cost_usd)) + '</td>' +
+				'<td class="dash-table-cell dash-table-cell-numeric">' + esc(money(r.total_cost_usd)) + '</td>' +
 				'<td class="dash-table-cell dash-table-cell-numeric">' + formatInt(r.turn_count) + '</td>' +
 				'<td class="dash-table-cell dash-table-cell-muted">' + esc(relativeTime(r.last_active_at)) + '</td>' +
 				'</tr>'
@@ -452,6 +465,16 @@
 		return '<p class="dash-drawer-section-label" style="margin-bottom: var(--space-2);">' + esc(text) + '</p>';
 	}
 
+	function renderBasisNotice() {
+		var basis = state.data && state.data.cost_basis;
+		if (!basis || basis.pricing === "list") return "";
+		return (
+			'<div class="dash-alert dash-alert-info" role="status" style="margin-bottom: var(--space-4);">' +
+			esc(basis.note) +
+			'</div>'
+		);
+	}
+
 	function render() {
 		if (!root) return;
 		if (state.error) {
@@ -462,7 +485,7 @@
 			return;
 		}
 		root.innerHTML = (
-			renderHeader() + renderFilterBar() + renderMetricStrip() + renderChart() +
+			renderHeader() + renderFilterBar() + renderBasisNotice() + renderMetricStrip() + renderChart() +
 			'<div class="dash-breakdown-grid">' +
 			'<section>' + sectionLabel("By model") + renderByModel() + '</section>' +
 			'<section>' + sectionLabel("By channel") + renderByChannel() + '</section>' +
@@ -549,14 +572,14 @@
 				'<div class="dash-chart-tooltip-row">' +
 				'<span class="dash-chart-tooltip-swatch" data-series-idx="' + mi + '"></span>' +
 				'<span>' + esc(modelLabel(m.model)) + '</span>' +
-				'<span style="margin-left:auto;">' + esc(formatCost(m.cost_usd)) + '</span>' +
+				'<span style="margin-left:auto;">' + esc(money(m.cost_usd)) + '</span>' +
 				'</div>'
 			);
 		}).join("");
 		hoverTooltipEl.innerHTML = (
 			'<p class="dash-chart-tooltip-title">' + esc(title) + '</p>' +
 			segRows +
-			'<p class="dash-chart-tooltip-total">Total ' + esc(formatCost(row.cost_usd)) + '</p>'
+			'<p class="dash-chart-tooltip-total">Total ' + esc(money(row.cost_usd)) + '</p>'
 		);
 		hoverTooltipEl.setAttribute("data-visible", "true");
 		positionTooltip(evt, hit);

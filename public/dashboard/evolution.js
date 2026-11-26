@@ -88,6 +88,13 @@
 		return d.toISOString().replace("T", " ").slice(0, 19) + " UTC";
 	}
 
+	// Reflection dollar figures are priced at Anthropic list prices; on other
+	// providers they are estimates and the label must say so.
+	function isEstimate() {
+		var basis = state.overview && state.overview.cost_basis;
+		return !!basis && basis.pricing !== "list";
+	}
+
 	function statusChipClass(status) {
 		if (status === "ok") return "dash-status-chip-active";
 		if (status === "skip") return "dash-status-chip-paused";
@@ -176,14 +183,14 @@
 		var m = o.metrics;
 		var rs = m.reflection_stats;
 		var sinceLabel = o.current.timestamp ? relativeTime(o.current.timestamp) : "never";
-		var tiersLabel = rs.tiers.haiku + " haiku / " + rs.tiers.sonnet + " sonnet / " + rs.tiers.opus + " opus";
+		var runsLabel = "reflector runs: " + formatInt(rs.runs);
 		return (
 			'<div class="dash-metric-strip">' +
 			metricCard("Current version", "v" + o.current.version, "since " + sinceLabel) +
 			metricCard("Total sessions", formatInt(m.session_count)) +
 			metricCard("Success 7d", formatRate(m.success_rate_7d)) +
-			metricCard("Drains", formatInt(rs.drains), tiersLabel) +
-			metricCard("Reflection cost", formatCost(rs.cost_usd)) +
+			metricCard("Drains", formatInt(rs.drains), runsLabel) +
+			metricCard(isEstimate() ? "Reflection cost (est.)" : "Reflection cost", formatCost(rs.cost_usd)) +
 			metricCard("Invariant fails", formatInt(rs.invariant_fails)) +
 			'</div>'
 		);
@@ -323,7 +330,11 @@
 		var isOpen = !!state.expanded[entry.version];
 		var openClass = isOpen ? ' dash-timeline-card-open' : '';
 		var statusCls = statusChipClass(entry.status);
-		var tierLbl = tierLabel(entry.tier);
+		// Newer entries carry the model (and effort) that ran the reflection;
+		// pre-modeling history falls back to the old tier label.
+		var tierLbl = entry.model
+			? entry.model + (entry.effort ? " / " + entry.effort : "")
+			: tierLabel(entry.tier);
 		var timeLabel = entry.timestamp ? absoluteTime(entry.timestamp) : "";
 		var relLabel = entry.timestamp ? relativeTime(entry.timestamp) : "";
 		var summary = deriveSummary(entry);

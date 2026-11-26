@@ -6,6 +6,7 @@ import { loginPageHtml } from "./login-page.ts";
 import { consumeMagicLink, createSession, isValidSession } from "./session.ts";
 
 import type { AgentRuntime } from "../agent/runtime.ts";
+import type { PhantomConfig } from "../config/types.ts";
 import type { EvolutionEngine } from "../evolution/engine.ts";
 import type { EvolutionQueue } from "../evolution/queue.ts";
 import type { MemorySystem } from "../memory/system.ts";
@@ -43,6 +44,11 @@ let evolutionEngine: EvolutionEngine | null = null;
 let evolutionQueue: EvolutionQueue | null = null;
 let memorySystem: MemorySystem | null = null;
 let phantomConfigPaths: Partial<PhantomConfigPaths> = {};
+// Live reference to the runtime's shared PhantomConfig. The cost and
+// evolution APIs read provider.type off it to label dollar figures.
+// applyLiveConfig mutates that instance in place, so this reference stays
+// current without re-registration.
+let phantomConfigRef: PhantomConfig | null = null;
 
 type SecretSavedCallback = (requestId: string, secretNames: string[]) => Promise<void>;
 let onSecretSaved: SecretSavedCallback | null = null;
@@ -110,6 +116,14 @@ export function clearPhantomConfigPathsForTests(): void {
 
 export function setMemorySystemForTests(memory: MemorySystem): void {
 	memorySystem = memory;
+}
+
+export function setPhantomConfigRef(config: PhantomConfig): void {
+	phantomConfigRef = config;
+}
+
+export function clearPhantomConfigRefForTests(): void {
+	phantomConfigRef = null;
 }
 
 // Test-only seam. Production wiring leaves this null so the handler falls
@@ -354,7 +368,7 @@ export async function handleUiRequest(req: Request): Promise<Response> {
 		if (!dashboardDb) {
 			return Response.json({ error: "Dashboard API not initialized" }, { status: 503 });
 		}
-		const apiResponse = await handleCostApi(req, url, { db: dashboardDb });
+		const apiResponse = await handleCostApi(req, url, { db: dashboardDb, config: phantomConfigRef });
 		if (apiResponse) return apiResponse;
 	}
 	if (url.pathname.startsWith("/ui/api/scheduler")) {
@@ -379,6 +393,7 @@ export async function handleUiRequest(req: Request): Promise<Response> {
 		const apiResponse = await handleEvolutionApi(req, url, {
 			engine: evolutionEngine,
 			queue: evolutionQueue,
+			config: phantomConfigRef,
 		});
 		if (apiResponse) return apiResponse;
 	}

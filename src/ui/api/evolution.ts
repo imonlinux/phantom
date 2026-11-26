@@ -15,6 +15,8 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { z } from "zod";
+import { pricingBasisFor } from "../../config/pricing-basis.ts";
+import type { PhantomConfig } from "../../config/types.ts";
 import type { EvolutionEngine } from "../../evolution/engine.ts";
 import { emptyReflectionStats } from "../../evolution/metrics.ts";
 import type { EvolutionQueue } from "../../evolution/queue.ts";
@@ -24,6 +26,9 @@ import { readVersion } from "../../evolution/versioning.ts";
 export type EvolutionApiDeps = {
 	engine: EvolutionEngine;
 	queue?: EvolutionQueue | null;
+	// The runtime's live PhantomConfig, for the cost basis label. Null only
+	// in tests that never registered one.
+	config?: PhantomConfig | null;
 };
 
 const TIMELINE_DEFAULT_LIMIT = 20;
@@ -46,6 +51,7 @@ type TimelineQuery = z.infer<typeof TimelineQuerySchema>;
 
 type OverviewResponse = {
 	current: { version: number; timestamp: string; parent: number | null };
+	cost_basis: ReturnType<typeof pricingBasisFor>;
 	metrics: {
 		session_count: number;
 		evolution_count: number;
@@ -55,7 +61,7 @@ type OverviewResponse = {
 		reflection_stats: {
 			drains: number;
 			cost_usd: number;
-			tiers: { haiku: number; sonnet: number; opus: number };
+			runs: number;
 			status: { ok: number; skip: number; escalate_cap: number };
 			invariant_fails: number;
 			sigkills: number;
@@ -132,6 +138,7 @@ function buildOverview(deps: EvolutionApiDeps): OverviewResponse {
 
 	return {
 		current: { version: version.version, timestamp: version.timestamp, parent: version.parent },
+		cost_basis: pricingBasisFor(deps.config),
 		metrics: {
 			session_count: metrics.session_count,
 			evolution_count: metrics.evolution_count,
@@ -141,11 +148,7 @@ function buildOverview(deps: EvolutionApiDeps): OverviewResponse {
 			reflection_stats: {
 				drains: stats.drains,
 				cost_usd: stats.total_cost_usd,
-				tiers: {
-					haiku: stats.stage_haiku_runs,
-					sonnet: stats.stage_sonnet_runs,
-					opus: stats.stage_opus_runs,
-				},
+				runs: stats.stage_reflector_runs,
 				status: {
 					ok: stats.status_ok,
 					skip: stats.status_skip,

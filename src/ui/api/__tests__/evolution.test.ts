@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { PhantomConfig } from "../../../config/types.ts";
 import type { EvolutionConfig } from "../../../evolution/config.ts";
 import { EvolutionConfigSchema } from "../../../evolution/config.ts";
 import type { EvolutionEngine } from "../../../evolution/engine.ts";
@@ -129,9 +130,7 @@ describe("evolution API overview", () => {
 			success_rate_7d: 0.91,
 			reflection_stats: {
 				drains: 12,
-				stage_haiku_runs: 9,
-				stage_sonnet_runs: 2,
-				stage_opus_runs: 1,
+				stage_reflector_runs: 12,
 				status_ok: 7,
 				status_skip: 4,
 				status_escalate_cap: 1,
@@ -181,16 +180,48 @@ describe("evolution API overview", () => {
 		const stats = metrics.reflection_stats as Record<string, unknown>;
 		expect(stats.drains).toBe(12);
 		expect(stats.cost_usd).toBe(0.42);
-		const tiers = stats.tiers as Record<string, number>;
-		expect(tiers.haiku).toBe(9);
-		expect(tiers.sonnet).toBe(2);
-		expect(tiers.opus).toBe(1);
+		expect(stats.runs).toBe(12);
 		expect(stats.sigkills).toBe(1);
 		expect(stats.invariant_fails).toBe(2);
 		const files = stats.files_touched as Array<{ file: string; count: number }>;
 		expect(files[0].file).toBe("strategies/tool-preferences.md");
 		expect(files[0].count).toBe(5);
 		expect(files.length).toBeLessThanOrEqual(10);
+	});
+
+	test("cost_basis derives from the config dep", async () => {
+		const config = makeConfig(tmp);
+		seedVersion(config, { version: 1, parent: null });
+		const engine = buildStubEngine(config);
+		const phantomConfig = {
+			name: "test",
+			model: "glm-5.3",
+			effort: "high",
+			provider: { type: "zai" },
+		} as unknown as PhantomConfig;
+
+		const res = (await handleEvolutionApi(req("/ui/api/evolution"), url("/ui/api/evolution"), {
+			engine,
+			config: phantomConfig,
+		})) as Response;
+		const body = (await res.json()) as Record<string, unknown>;
+		const basis = body.cost_basis as { pricing: string; provider: string; note: string };
+		expect(basis.pricing).toBe("unknown");
+		expect(basis.provider).toBe("zai");
+		expect(basis.note).toContain("zai");
+	});
+
+	test("cost_basis degrades to unknown without a config dep", async () => {
+		const config = makeConfig(tmp);
+		seedVersion(config, { version: 0, parent: null });
+		const engine = buildStubEngine(config);
+		const res = (await handleEvolutionApi(req("/ui/api/evolution"), url("/ui/api/evolution"), {
+			engine,
+		})) as Response;
+		const body = (await res.json()) as Record<string, unknown>;
+		const basis = body.cost_basis as { pricing: string; provider: string };
+		expect(basis.pricing).toBe("unknown");
+		expect(basis.provider).toBe("unknown");
 	});
 
 	test("returns poison_count 0 when queue is absent", async () => {
@@ -223,7 +254,7 @@ describe("evolution API overview", () => {
 		const body = (await res.json()) as Record<string, unknown>;
 		const stats = (body.metrics as Record<string, unknown>).reflection_stats as Record<string, unknown>;
 		expect(stats.drains).toBe(0);
-		expect((stats.tiers as Record<string, number>).haiku).toBe(0);
+		expect(stats.runs).toBe(0);
 		expect(stats.files_touched).toEqual([]);
 	});
 

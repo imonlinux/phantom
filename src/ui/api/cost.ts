@@ -10,9 +10,14 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { getByChannel, getByModel, getCostHeadline, getDailyCost, getTopSessions } from "../../agent/cost-queries.ts";
+import { pricingBasisFor } from "../../config/pricing-basis.ts";
+import type { PhantomConfig } from "../../config/types.ts";
 
 type CostApiDeps = {
 	db: Database;
+	// The runtime's live PhantomConfig. Null only in tests that never
+	// registered one; the basis degrades to provider "unknown".
+	config?: PhantomConfig | null;
 };
 
 const TOP_SESSIONS_LIMIT = 10;
@@ -49,7 +54,7 @@ function parseQuery(url: URL): { ok: true; value: CostQuery } | { ok: false; err
 	return { ok: true, value: parsed.data };
 }
 
-function handleGet(db: Database, filter: CostQuery): Response {
+function handleGet(db: Database, config: PhantomConfig | null | undefined, filter: CostQuery): Response {
 	const daysVal = filter.days ?? 30;
 	const days: number | null = daysVal === "all" ? null : daysVal;
 
@@ -65,6 +70,7 @@ function handleGet(db: Database, filter: CostQuery): Response {
 
 	return json({
 		range: { from, to, days: days === null ? "all" : days },
+		cost_basis: pricingBasisFor(config),
 		headline,
 		daily,
 		by_model,
@@ -80,7 +86,7 @@ export async function handleCostApi(req: Request, url: URL, deps: CostApiDeps): 
 	if (req.method === "GET") {
 		const parsed = parseQuery(url);
 		if (!parsed.ok) return json({ error: parsed.error }, { status: 422 });
-		return handleGet(deps.db, parsed.value);
+		return handleGet(deps.db, deps.config, parsed.value);
 	}
 
 	return json({ error: "Method not allowed" }, { status: 405 });

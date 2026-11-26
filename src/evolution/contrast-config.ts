@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import type { EvolutionConfig } from "./config.ts";
-import { JUDGE_MODEL_SONNET } from "./judge-models.ts";
 
 // A2a: contrast judge flags, read from `phantom-config/meta/evolution.json`.
 //
@@ -13,22 +12,22 @@ import { JUDGE_MODEL_SONNET } from "./judge-models.ts";
 // `meta/` is denied to the reflection subprocess sandbox, which keeps judge
 // settings out of the reflector's view. That is intentional: the agent being
 // judged must not read its own judge's configuration.
+//
+// The judge model is not configured here: contrast runs use the `judge`
+// role from phantom.yaml's `roles:` block (model-roles spec, section 4.5).
 
 export type ContrastJudgeMode = "off" | "shadow" | "enforce";
 
 export type ContrastJudgeConfig = {
 	mode: ContrastJudgeMode;
-	model: string;
 };
 
 export const DEFAULT_CONTRAST_JUDGE_CONFIG: ContrastJudgeConfig = {
 	mode: "off",
-	model: JUDGE_MODEL_SONNET,
 };
 
 const ContrastJudgeFileSchema = z.object({
 	contrast_judge: z.enum(["off", "shadow", "enforce"]).optional(),
-	contrast_judge_model: z.string().min(1).optional(),
 });
 
 /** Load the contrast judge flags. Defaults (mode off) apply whenever the file is absent, unreadable, or invalid. */
@@ -54,7 +53,6 @@ export function loadContrastJudgeConfig(config: EvolutionConfig): ContrastJudgeC
 
 	return {
 		mode: result.data.contrast_judge ?? DEFAULT_CONTRAST_JUDGE_CONFIG.mode,
-		model: result.data.contrast_judge_model ?? DEFAULT_CONTRAST_JUDGE_CONFIG.model,
 	};
 }
 

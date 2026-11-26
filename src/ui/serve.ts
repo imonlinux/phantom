@@ -9,7 +9,7 @@ import type { AgentRuntime } from "../agent/runtime.ts";
 import type { EvolutionEngine } from "../evolution/engine.ts";
 import type { EvolutionQueue } from "../evolution/queue.ts";
 import type { MemorySystem } from "../memory/system.ts";
-import type { ParseResult } from "../scheduler/parse-with-sonnet.ts";
+import type { ParseResult } from "../scheduler/parse-job-description.ts";
 import type { Scheduler } from "../scheduler/service.ts";
 import { secretsExpiredHtml, secretsFormHtml } from "../secrets/form-page.ts";
 import { getSecretRequest, saveSecrets, validateMagicToken } from "../secrets/store.ts";

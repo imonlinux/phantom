@@ -15,6 +15,7 @@ export async function autoRenameSession(
 ): Promise<void> {
 	try {
 		const result = await runtime.judgeQuery({
+			role: "utility",
 			systemPrompt: 'Generate a concise 3-5 word title for this conversation. Return JSON: {"title": "..."}.',
 			userMessage: `User: ${userMessage}\n\nAssistant: ${assistantMessage}`,
 			schema: titleSchema,

@@ -39,7 +39,6 @@ const EVIDENCE_MESSAGE_CAP = 240;
 
 export type ContrastJudgeInput = {
 	runtime: AgentRuntime | null;
-	model: string;
 	changes: VersionChange[];
 	before: DirectorySnapshot;
 	after: DirectorySnapshot;
@@ -89,11 +88,10 @@ export async function runContrastJudge(input: ContrastJudgeInput): Promise<Contr
 	const prompt = buildContrastJudgePrompt(input);
 	try {
 		const result = await input.runtime.judgeQuery<z.infer<typeof ContrastJudgeResultSchema>>({
+			role: "judge",
 			systemPrompt: prompt.system,
 			userMessage: prompt.user,
 			schema: ContrastJudgeResultSchema,
-			model: input.model,
-			maxTokens: 1024,
 			omitPreset: true,
 		});
 		return judgeOutcomeFromVerdicts(result.data.verdicts, input.changes);

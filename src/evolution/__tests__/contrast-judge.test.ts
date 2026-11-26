@@ -1,15 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { AgentRuntime } from "../../agent/runtime.ts";
 import {
+	__setContrastJudgeForTest,
 	buildContrastDiff,
 	buildContrastJudgePrompt,
 	judgeOutcomeFromVerdicts,
 	runContrastJudge,
-	__setContrastJudgeForTest,
 } from "../contrast-judge.ts";
 import type { ContrastJudgeInput, ContrastVerdict } from "../contrast-judge.ts";
 import type { QueuedSession } from "../queue.ts";
-import type { DirectorySnapshot, EvolutionVersion, VersionChange } from "../types.ts";
+import type { EvolutionVersion, VersionChange } from "../types.ts";
+import type { DirectorySnapshot } from "../versioning.ts";
 
 function makeSnapshot(files: Record<string, string>): DirectorySnapshot {
 	const version: EvolutionVersion = {
@@ -55,6 +56,7 @@ function makeQueued(): QueuedSession {
 		},
 		enqueued_at: "2026-11-10T10:02:00Z",
 		retry_count: 0,
+		consecutive_timeouts: 0,
 	};
 }
 
@@ -73,7 +75,6 @@ function makeInput(overrides: Partial<ContrastJudgeInput> = {}): ContrastJudgeIn
 	});
 	return {
 		runtime: null,
-		model: "claude-sonnet-4-6",
 		changes: [makeChange()],
 		before,
 		after,
@@ -119,7 +120,7 @@ describe("buildContrastJudgePrompt", () => {
 	test("carries predicted_effect, batch evidence, and scoped files", () => {
 		const prompt = buildContrastJudgePrompt(makeInput());
 		expect(prompt.user).toContain("predicted_effect: agent greets users by name");
-		expect(prompt.user).toContain("[success] \"remember my name is James\"");
+		expect(prompt.user).toContain('[success] "remember my name is James"');
 		expect(prompt.user).toContain("- user-profile.md");
 		expect(prompt.user).toContain("- domain-knowledge.md");
 		// Readable-but-not-writable files stay out of the judged scope.
@@ -144,7 +145,9 @@ describe("judgeOutcomeFromVerdicts", () => {
 	});
 
 	test("any implausible verdict rejects the drain", () => {
-		const verdicts: ContrastVerdict[] = [{ file: "user-profile.md", plausible: false, reason: "diff says nothing about names" }];
+		const verdicts: ContrastVerdict[] = [
+			{ file: "user-profile.md", plausible: false, reason: "diff says nothing about names" },
+		];
 		const outcome = judgeOutcomeFromVerdicts(verdicts, [makeChange()]);
 		expect(outcome.outcome === "ok" && outcome.rejected).toBe(true);
 	});

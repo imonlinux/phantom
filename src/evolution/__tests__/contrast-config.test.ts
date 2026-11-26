@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import type { EvolutionConfig } from "../config.ts";
-import { DEFAULT_CONTRAST_JUDGE_CONFIG, loadContrastJudgeConfig } from "../contrast-config.ts";
+import { loadContrastJudgeConfig } from "../contrast-config.ts";
 
 const TEST_DIR = "/tmp/phantom-test-contrast-config";
 
@@ -32,14 +32,21 @@ describe("loadContrastJudgeConfig", () => {
 		rmSync(TEST_DIR, { recursive: true, force: true });
 	});
 
-	test("defaults to off + sonnet when the file is absent", () => {
+	test("defaults to off when the file is absent", () => {
 		const cfg = loadContrastJudgeConfig(config);
 		expect(cfg.mode).toBe("off");
-		expect(cfg.model).toBe(DEFAULT_CONTRAST_JUDGE_CONFIG.model);
-		expect(cfg.model).toBe("claude-sonnet-4-6");
 	});
 
-	test("parses mode and model overrides", () => {
+	test("parses a mode override", () => {
+		writeFileSync(`${TEST_DIR}/meta/evolution.json`, JSON.stringify({ contrast_judge: "shadow" }), "utf-8");
+		const cfg = loadContrastJudgeConfig(config);
+		expect(cfg.mode).toBe("shadow");
+	});
+
+	test("legacy contrast_judge_model key is stripped, not a parse failure", () => {
+		// Live meta files written before the judge role existed carry the
+		// retired key. Zod strips unknown keys, so the mode still loads and
+		// the model now comes from the roles block instead.
 		writeFileSync(
 			`${TEST_DIR}/meta/evolution.json`,
 			JSON.stringify({ contrast_judge: "shadow", contrast_judge_model: "claude-opus-4-7" }),
@@ -47,7 +54,6 @@ describe("loadContrastJudgeConfig", () => {
 		);
 		const cfg = loadContrastJudgeConfig(config);
 		expect(cfg.mode).toBe("shadow");
-		expect(cfg.model).toBe("claude-opus-4-7");
 	});
 
 	test("cadence keys coexist without breaking the contrast loader", () => {
@@ -58,7 +64,6 @@ describe("loadContrastJudgeConfig", () => {
 		);
 		const cfg = loadContrastJudgeConfig(config);
 		expect(cfg.mode).toBe("enforce");
-		expect(cfg.model).toBe("claude-sonnet-4-6");
 	});
 
 	test("invalid mode value falls back to defaults", () => {

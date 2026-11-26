@@ -5,7 +5,9 @@ import { EvolutionConfigSchema, loadEvolutionConfig } from "../config.ts";
 // Phase 3 config schema tests. The old 6-judge knobs are gone; the schema
 // is now just a reflection enable flag plus paths.
 
-const TEST_DIR = "/tmp/phantom-test-config";
+// Unique dir: bun runs test files concurrently, and sharing a TEST_DIR with
+// config/loader.test.ts made its rmSync teardown delete files mid-test.
+const TEST_DIR = "/tmp/phantom-test-evolution-config";
 
 describe("EvolutionConfigSchema", () => {
 	beforeEach(() => {

@@ -1,7 +1,7 @@
 import { describe, expect, mock, test } from "bun:test";
 import type { JudgeQueryOptions, JudgeQueryResult } from "../../agent/judge-query.ts";
 import type { AgentRuntime } from "../../agent/runtime.ts";
-import { parseJobDescription } from "../parse-with-sonnet.ts";
+import { parseJobDescription } from "../parse-job-description.ts";
 
 type AnyData = Record<string, unknown>;
 
@@ -26,6 +26,7 @@ function hnResult(): JudgeQueryResult<AnyData> {
 			delivery: { channel: "slack", target: "owner" },
 		},
 		model: "claude-sonnet-4-6",
+		effort: "low",
 		inputTokens: 100,
 		outputTokens: 50,
 		costUsd: 0.01,
@@ -52,12 +53,12 @@ describe("parseJobDescription", () => {
 		expect(result.proposal.schedule).toEqual({ kind: "every", intervalMs: 21_600_000 });
 	});
 
-	test("requests sonnet model and the judge system prompt", async () => {
+	test("requests the utility role and the judge system prompt", async () => {
 		const { runtime, judgeQuery } = makeRuntime(async () => hnResult());
 		await parseJobDescription("schedule anything", { runtime });
 		expect(judgeQuery).toHaveBeenCalledTimes(1);
 		const opts = judgeQuery.mock.calls[0][0] as JudgeQueryOptions<AnyData>;
-		expect(opts.model).toBe("claude-sonnet-4-6");
+		expect(opts.role).toBe("utility");
 		expect(opts.omitPreset).toBe(true);
 		expect(typeof opts.systemPrompt).toBe("string");
 		expect(opts.systemPrompt).toContain("scheduled job");

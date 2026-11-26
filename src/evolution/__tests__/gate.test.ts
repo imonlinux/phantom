@@ -56,11 +56,10 @@ function makeSession(overrides: Partial<SessionSummary> = {}): SessionSummary {
 
 type FakeRuntime = {
 	judgeQuery: (options: {
+		role?: string;
 		systemPrompt: string;
 		userMessage: string;
 		schema: unknown;
-		model?: string;
-		maxTokens?: number;
 		omitPreset?: boolean;
 	}) => Promise<unknown>;
 };
@@ -90,21 +89,22 @@ describe("decideGate Haiku happy path", () => {
 		expect(decision.reason).toContain("naming");
 	});
 
-	test("gate forwards omitPreset=true so judgeQuery skips the claude_code preset envelope", async () => {
+	test("gate forwards role=gate and omitPreset=true so judgeQuery skips the claude_code preset envelope", async () => {
 		// The gate is a pure pass/skip evaluation that never reads files or
 		// runs tools, so it must opt out of the `claude_code` system prompt
 		// preset that bundles the full Claude Code base prompt and tool
 		// catalog. Live fleet data showed gate cost running 20-180x the
 		// research target until this flag was wired through. Asserting the
 		// flag at the call site is the durable defense against a future
-		// refactor accidentally re-introducing the preset overhead.
-		const captured: Array<{ omitPreset?: boolean; model?: string; maxTokens?: number }> = [];
+		// refactor accidentally re-introducing the preset overhead. The
+		// role assertion pins the gate to its configured role: the model
+		// comes from phantom.yaml, never from a hardcoded literal.
+		const captured: Array<{ omitPreset?: boolean; role?: string }> = [];
 		const runtime: FakeRuntime = {
 			judgeQuery: async (options) => {
 				captured.push({
 					omitPreset: options.omitPreset,
-					model: options.model,
-					maxTokens: options.maxTokens,
+					role: options.role,
 				});
 				return {
 					verdict: "pass" as const,
@@ -122,7 +122,7 @@ describe("decideGate Haiku happy path", () => {
 		await decideGate(makeSession(), runtime as unknown as AgentRuntime);
 		expect(captured).toHaveLength(1);
 		expect(captured[0].omitPreset).toBe(true);
-		expect(captured[0].maxTokens).toBe(200);
+		expect(captured[0].role).toBe("gate");
 	});
 
 	test("evolve=false returns skip source=haiku", async () => {

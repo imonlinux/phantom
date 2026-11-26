@@ -5,7 +5,6 @@ import type { AgentRuntime } from "../agent/runtime.ts";
 import type { EvolutionConfig } from "./config.ts";
 import { GateJudgeResult, type GateJudgeResultType, gateJudgePrompt } from "./gate-prompt.ts";
 import type { GateDecision } from "./gate-types.ts";
-import { JUDGE_MODEL_HAIKU } from "./judge-models.ts";
 import type { SessionSummary } from "./types.ts";
 
 // Phase 1 conditional firing gate.
@@ -89,11 +88,10 @@ export async function decideGate(session: SessionSummary, runtime: AgentRuntime 
 
 	try {
 		const result = await runtime.judgeQuery<GateJudgeResultType>({
+			role: "gate",
 			systemPrompt: prompt.system,
 			userMessage: prompt.user,
 			schema: GateJudgeResult,
-			model: JUDGE_MODEL_HAIKU,
-			maxTokens: 200,
 			// The gate is a pure pass/skip evaluation. It never reads files,
 			// runs commands, or calls tools. Skipping the `claude_code` preset
 			// drops the per-call input token count from thousands to a few

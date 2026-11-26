@@ -4,12 +4,10 @@
 // runtime, and reflection callsites.
 
 import { describe, expect, test } from "bun:test";
-import { JUDGE_MODEL_HAIKU, JUDGE_MODEL_OPUS, JUDGE_MODEL_SONNET } from "../../evolution/judge-models.ts";
 import { getThinkingConfig } from "../thinking-config.ts";
 
 describe("getThinkingConfig", () => {
 	test("Opus 4.7 returns adaptive (Opus 4.7 rejects manual enabled with 400)", () => {
-		expect(getThinkingConfig(JUDGE_MODEL_OPUS)).toEqual({ type: "adaptive" });
 		expect(getThinkingConfig("claude-opus-4-7")).toEqual({ type: "adaptive" });
 	});
 
@@ -18,7 +16,6 @@ describe("getThinkingConfig", () => {
 	});
 
 	test("Sonnet 4.6 returns adaptive (recommended; manual still functional)", () => {
-		expect(getThinkingConfig(JUDGE_MODEL_SONNET)).toEqual({ type: "adaptive" });
 		expect(getThinkingConfig("claude-sonnet-4-6")).toEqual({ type: "adaptive" });
 	});
 
@@ -27,7 +24,7 @@ describe("getThinkingConfig", () => {
 	});
 
 	test("Haiku 4.5 returns enabled + budgetTokens (Haiku rejects adaptive with 400)", () => {
-		const config = getThinkingConfig(JUDGE_MODEL_HAIKU);
+		const config = getThinkingConfig("claude-haiku-4-5");
 		expect(config.type).toBe("enabled");
 		if (config.type === "enabled") {
 			expect(config.budgetTokens).toBeGreaterThan(0);
@@ -80,8 +77,8 @@ describe("getThinkingConfig", () => {
 	});
 
 	test("returned object is a fresh value (callers may spread it)", () => {
-		const a = getThinkingConfig(JUDGE_MODEL_OPUS);
-		const b = getThinkingConfig(JUDGE_MODEL_OPUS);
+		const a = getThinkingConfig("claude-opus-4-7");
+		const b = getThinkingConfig("claude-opus-4-7");
 		expect(a).toEqual(b);
 	});
 });

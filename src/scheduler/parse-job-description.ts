@@ -1,10 +1,10 @@
-// Sonnet describe-your-job assist.
+// Describe-your-job assist for the scheduler form.
 //
 // CARDINAL RULE: This endpoint helps the OPERATOR fill a form. The operator
 // reviews and edits the structured output before saving. It does NOT classify
 // user intent, and it does NOT drive the agent at run time. When the job
 // fires, the agent gets the operator's final `task` prompt and decides what
-// to do with it. Sonnet here is form plumbing, not a routing layer.
+// to do with it. The utility role here is form plumbing, not a routing layer.
 //
 // Uses the Agent SDK subprocess via runtime.judgeQuery so the operator's
 // existing auth (Claude subscription or ANTHROPIC_API_KEY) carries through
@@ -22,10 +22,8 @@ export type ParseResult = ParseSuccess | ParseFailure;
 
 export type ParseDeps = {
 	runtime?: AgentRuntime | null;
-	model?: string;
 };
 
-const DEFAULT_MODEL = "claude-sonnet-4-6";
 const GENERIC_ERROR = "Could not parse description, please fill the form manually.";
 
 // Permissive v4 schema shape we hand to judgeQuery so its `z.toJSONSchema`
@@ -77,9 +75,9 @@ const SYSTEM_PROMPT = [
 ].join("\n");
 
 /**
- * Call Sonnet via the Agent SDK subprocess and return a structured proposal
- * the operator can review before saving. Does not mutate state; the job is
- * created only when the operator hits Save in the UI.
+ * Call the utility role via the Agent SDK subprocess and return a structured
+ * proposal the operator can review before saving. Does not mutate state; the
+ * job is created only when the operator hits Save in the UI.
  */
 export async function parseJobDescription(description: string, deps: ParseDeps = {}): Promise<ParseResult> {
 	if (!deps.runtime) {
@@ -88,11 +86,10 @@ export async function parseJobDescription(description: string, deps: ParseDeps =
 
 	try {
 		const result = await deps.runtime.judgeQuery<JudgeProposal>({
+			role: "utility",
 			systemPrompt: SYSTEM_PROMPT,
 			userMessage: description,
 			schema: JudgeProposalSchema,
-			model: deps.model ?? DEFAULT_MODEL,
-			maxTokens: 1024,
 			omitPreset: true,
 		});
 		// Re-validate through the canonical v3 schema. Shared with the MCP

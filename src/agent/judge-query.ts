@@ -1,5 +1,6 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod/v4";
+import { type HelperRole, resolveModelRole } from "../config/model-roles.ts";
 import { buildProviderEnv } from "../config/providers.ts";
 import type { PhantomConfig } from "../config/types.ts";
 import { extractTextFromMessage } from "./message-utils.ts";
@@ -12,11 +13,11 @@ import { getThinkingConfig } from "./thinking-config.ts";
 // produced by prompt instruction + JSON.parse + Zod validation.
 
 export type JudgeQueryOptions<T> = {
+	/** Which configured role this call runs as. The role supplies model, effort and timeout. */
+	role: JudgeRole;
 	systemPrompt: string;
 	userMessage: string;
 	schema: z.ZodType<T>;
-	model?: string;
-	maxTokens?: number;
 	/**
 	 * When true, the SDK is invoked with a plain-string `systemPrompt` instead
 	 * of the `claude_code` preset envelope. The preset bundles the full Claude
@@ -36,11 +37,19 @@ export type JudgeQueryResult<T> = {
 	reasoning: string;
 	data: T;
 	model: string;
+	effort: string;
 	inputTokens: number;
 	outputTokens: number;
 	costUsd: number;
 	durationMs: number;
 };
+
+/**
+ * Roles that run through this helper: the gate, the contrast judge and
+ * the utility judges (scheduler description parser, session titles).
+ * The reflector has its own subprocess path and never uses this helper.
+ */
+export type JudgeRole = Exclude<HelperRole, "reflector">;
 
 // Partial cost captured from any pre-result streaming message. Phase 0 safety
 // additions need this so that a subprocess that gets SIGKILLed before emitting
@@ -134,16 +143,20 @@ export function parseJsonFromResponse<T>(text: string, schema: z.ZodType<T>): T 
  * Run a focused evaluation query through the Agent SDK subprocess.
  *
  * The judge prompt is assembled from the caller's system prompt plus a JSON
- * schema contract. `maxTurns: 1` and `effort: "low"` keep judge latency and
- * cost bounded; MCP servers, hooks, and session persistence are all disabled
- * because judges are stateless evaluators, not interactive agents.
+ * schema contract. `maxTurns: 1` keeps latency bounded; the caller's role
+ * supplies the model and effort. MCP servers, hooks, and session persistence
+ * are all disabled because judges are stateless evaluators, not interactive
+ * agents.
  */
 export async function runJudgeQuery<T>(
 	config: PhantomConfig,
 	options: JudgeQueryOptions<T>,
 ): Promise<JudgeQueryResult<T>> {
 	const startTime = Date.now();
-	const resolvedModel = options.model ?? config.judge_model ?? config.model;
+	// Model, effort and (in a later step) timeout come from the caller's
+	// configured role, resolved against the live config at call time.
+	const resolved = resolveModelRole(config, options.role);
+	const resolvedModel = resolved.model;
 
 	const schemaJson = z.toJSONSchema(options.schema);
 	const judgePrompt = buildJudgePrompt(options.systemPrompt, schemaJson);
@@ -159,13 +172,13 @@ export async function runJudgeQuery<T>(
 	const queryStream = query({
 		prompt: options.userMessage,
 		options: {
-			model: resolvedModel,
+			model: resolved.model,
 			permissionMode: "bypassPermissions",
 			allowDangerouslySkipPermissions: true,
 			systemPrompt,
 			maxTurns: 1,
-			effort: "low",
-			thinking: getThinkingConfig(resolvedModel),
+			effort: resolved.effort,
+			thinking: getThinkingConfig(resolved.model),
 			persistSession: false,
 			env: { ...process.env, ...providerEnv },
 		},
@@ -269,7 +282,8 @@ export async function runJudgeQuery<T>(
 		confidence: typeof envelope.confidence === "number" ? envelope.confidence : 1.0,
 		reasoning: envelope.reasoning ?? envelope.overall_reasoning ?? "",
 		data: parsed,
-		model: resolvedModel,
+		model: resolved.model,
+		effort: resolved.effort,
 		inputTokens,
 		outputTokens,
 		costUsd: resultCostUsd,

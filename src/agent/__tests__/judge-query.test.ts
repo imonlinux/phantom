@@ -1,6 +1,56 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
+import * as sdk from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod/v4";
-import { __absorbUsageForTest, buildSystemPrompt, parseJsonFromResponse } from "../judge-query.ts";
+import type { PhantomConfig } from "../../config/types.ts";
+import type { JudgeQueryOptions } from "../judge-query.ts";
+
+// The option-carrying tests below need to observe what runJudgeQuery hands
+// to the SDK `query()` call. The SDK subprocess is replaced with a fake
+// stream (mock.module pattern from runtime-interrupt.test.ts); judge-query.ts
+// is imported AFTER the mock so it binds the replaced query().
+
+// Holder object plus accessor so TS flow analysis cannot narrow the field
+// to `null` at the read points (assignments happen inside the SDK mock,
+// invisible to the checker).
+const captured: { invocation: { prompt: unknown; options: Record<string, unknown> } | null } = { invocation: null };
+function lastInvocation(): { prompt: unknown; options: Record<string, unknown> } | null {
+	return captured.invocation;
+}
+let streamText = "";
+
+async function* fakeJudgeStream(): AsyncGenerator<unknown> {
+	yield {
+		type: "assistant",
+		message: {
+			usage: { input_tokens: 12, output_tokens: 6 },
+			content: [{ type: "text", text: streamText }],
+		},
+	};
+	yield {
+		type: "result",
+		subtype: "success",
+		result: streamText,
+		total_cost_usd: 0.0123,
+		usage: { input_tokens: 120, output_tokens: 60 },
+	};
+}
+
+mock.module("@anthropic-ai/claude-agent-sdk", () => ({
+	...sdk,
+	query: (invocation: { prompt: unknown; options: Record<string, unknown> }) => {
+		captured.invocation = invocation;
+		return fakeJudgeStream();
+	},
+}));
+
+// Imported AFTER the mock so judge-query.ts binds the mocked query().
+const { __absorbUsageForTest, buildSystemPrompt, parseJsonFromResponse, runJudgeQuery } =
+	require("../judge-query.ts") as {
+		__absorbUsageForTest: typeof import("../judge-query.ts").__absorbUsageForTest;
+		buildSystemPrompt: typeof import("../judge-query.ts").buildSystemPrompt;
+		parseJsonFromResponse: typeof import("../judge-query.ts").parseJsonFromResponse;
+		runJudgeQuery: typeof import("../judge-query.ts").runJudgeQuery;
+	};
 
 // parseJsonFromResponse is the shape-normalization layer for judge subprocess output.
 // Models sometimes return markdown fences, leading prose, or trailing whitespace even
@@ -148,5 +198,92 @@ describe("parseJsonFromResponse", () => {
 		expect(result.flags).toHaveLength(1);
 		expect(result.flags[0].severity).toBe("critical");
 		expect(result.verdict).toBe("fail");
+	});
+});
+
+describe("runJudgeQuery role plumbing", () => {
+	const GateSchema = z.object({ evolve: z.boolean(), reason: z.string() });
+
+	function makeConfig(extra: Record<string, unknown> = {}): PhantomConfig {
+		return {
+			name: "test",
+			model: "main-model-x",
+			effort: "high",
+			provider: { type: "anthropic" },
+			...extra,
+		} as unknown as PhantomConfig;
+	}
+
+	test("helper role without a roles block falls back to the top-level model and effort", async () => {
+		captured.invocation = null;
+		streamText = '{"evolve":true,"reason":"learning"}';
+		const result = await runJudgeQuery(makeConfig(), {
+			role: "gate",
+			systemPrompt: "judge system prompt",
+			userMessage: "evaluate this session",
+			schema: GateSchema,
+			omitPreset: true,
+		});
+		expect(lastInvocation()?.options.model).toBe("main-model-x");
+		expect(lastInvocation()?.options.effort).toBe("high");
+		expect(result.model).toBe("main-model-x");
+		expect(result.effort).toBe("high");
+		expect(result.data.evolve).toBe(true);
+		expect(result.costUsd).toBeCloseTo(0.0123, 6);
+	});
+
+	test("role override in the roles block wins for that role only", async () => {
+		captured.invocation = null;
+		streamText = '{"evolve":false,"reason":"routine"}';
+		const config = makeConfig({ roles: { judge: { model: "judge-model-x", effort: "low" } } });
+		const judgeResult = await runJudgeQuery(config, {
+			role: "judge",
+			systemPrompt: "s",
+			userMessage: "u",
+			schema: GateSchema,
+		});
+		expect(lastInvocation()?.options.model).toBe("judge-model-x");
+		expect(lastInvocation()?.options.effort).toBe("low");
+		expect(judgeResult.effort).toBe("low");
+
+		captured.invocation = null;
+		const gateResult = await runJudgeQuery(config, {
+			role: "gate",
+			systemPrompt: "s",
+			userMessage: "u",
+			schema: GateSchema,
+		});
+		expect(lastInvocation()?.options.model).toBe("main-model-x");
+		expect(gateResult.model).toBe("main-model-x");
+	});
+
+	test("legacy judge_model serves the judge role when no roles.judge.model is set", async () => {
+		captured.invocation = null;
+		streamText = '{"evolve":true,"reason":"x"}';
+		await runJudgeQuery(makeConfig({ judge_model: "legacy-judge-x" }), {
+			role: "judge",
+			systemPrompt: "s",
+			userMessage: "u",
+			schema: GateSchema,
+		});
+		expect(lastInvocation()?.options.model).toBe("legacy-judge-x");
+	});
+
+	test("role option is not confused by a stale model field on the caller side", async () => {
+		// JudgeQueryOptions no longer carries model/maxTokens; the resolver is
+		// the only path from config to the SDK's model option.
+		captured.invocation = null;
+		streamText = '{"evolve":true,"reason":"x"}';
+		const options: JudgeQueryOptions<z.infer<typeof GateSchema>> = {
+			role: "utility",
+			systemPrompt: "s",
+			userMessage: "u",
+			schema: GateSchema,
+			omitPreset: true,
+		};
+		await runJudgeQuery(makeConfig(), options);
+		expect(lastInvocation()?.options.model).toBe("main-model-x");
+		expect("model" in options).toBe(false);
+		expect("maxTokens" in options).toBe(false);
 	});
 });

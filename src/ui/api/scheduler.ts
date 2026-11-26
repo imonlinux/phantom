@@ -19,16 +19,16 @@
 // effects. The audit log records every mutation the UI issues.
 //
 // CARDINAL RULE: the /parse endpoint fills a form. The operator reviews and
-// edits the proposal before calling POST /ui/api/scheduler. Sonnet never
-// drives the agent at run time. Uses the Agent SDK subprocess so the
-// operator's existing auth (Claude subscription or ANTHROPIC_API_KEY) carries
-// through. See src/scheduler/parse-with-sonnet.ts for the full comment.
+// edits the proposal before calling POST /ui/api/scheduler. The utility role
+// never drives the agent at run time. Uses the Agent SDK subprocess so the
+// operator's existing auth carries through. See
+// src/scheduler/parse-job-description.ts for the full comment.
 
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import type { AgentRuntime } from "../../agent/runtime.ts";
 import { humanReadableSchedule } from "../../scheduler/human.ts";
-import { type ParseResult, parseJobDescription } from "../../scheduler/parse-with-sonnet.ts";
+import { type ParseResult, parseJobDescription } from "../../scheduler/parse-job-description.ts";
 import { computeNextRunAt, validateSchedule } from "../../scheduler/schedule.ts";
 import type { Scheduler } from "../../scheduler/service.ts";
 import { JobCreateInputSchema, ScheduleInputSchema } from "../../scheduler/tool-schema.ts";

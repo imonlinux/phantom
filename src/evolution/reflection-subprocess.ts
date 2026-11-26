@@ -9,7 +9,6 @@ import { loadContrastJudgeConfig } from "./contrast-config.ts";
 import { runContrastJudge } from "./contrast-judge.ts";
 import type { EvolutionConfig } from "./config.ts";
 import { runInvariantCheck } from "./invariant-check.ts";
-import { JUDGE_MODEL_HAIKU, JUDGE_MODEL_OPUS, JUDGE_MODEL_SONNET } from "./judge-models.ts";
 import type { QueuedSession } from "./queue.ts";
 import { REFLECTION_SUBPROCESS_PROMPT, buildSubprocessSystemPrompt } from "./subprocess-prompt.ts";
 import type {
@@ -79,10 +78,12 @@ export function resolveTimeouts(
 	};
 }
 
+// Temporary literals: judge-models.ts is deleted at step 3 while TIER_MODELS
+// survives until step 6 (reflector de-tiering) removes it entirely.
 const TIER_MODELS: Record<ReflectionTier, string> = {
-	haiku: JUDGE_MODEL_HAIKU,
-	sonnet: JUDGE_MODEL_SONNET,
-	opus: JUDGE_MODEL_OPUS,
+	haiku: "claude-haiku-4-5",
+	sonnet: "claude-sonnet-4-6",
+	opus: "claude-opus-4-7",
 };
 
 function emptyStatsDelta(): Partial<ReflectionStats> {
@@ -403,7 +404,6 @@ export async function runReflectionSubprocess(input: ReflectionSubprocessInput):
 			stats.contrast_runs = (stats.contrast_runs ?? 0) + 1;
 			const verdict = await runContrastJudge({
 				runtime: input.runtime ?? null,
-				model: contrastCfg.model,
 				changes,
 				before: snapshot,
 				after: postSnapshot,

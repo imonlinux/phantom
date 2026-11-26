@@ -5,6 +5,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { McpServerConfig, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 
 type MessageParam = SDKUserMessage["message"];
+import { resolveModelRole } from "../config/model-roles.ts";
 import { buildProviderEnv } from "../config/providers.ts";
 import type { PhantomConfig } from "../config/types.ts";
 import type { EvolvedConfig } from "../evolution/types.ts";
@@ -94,10 +95,14 @@ export async function executeChatQuery(
 
 	const runSdk = async (useResume: boolean): Promise<void> => {
 		const permissionOptions = permissionOptionsFromConfig(deps.config);
+		// Main agent role: model, effort and thinking come from the role
+		// resolver, read per query so a live config change applies to the
+		// next turn.
+		const mainModel = resolveModelRole(deps.config, "main");
 		const queryStream = query({
 			prompt: makePrompt(),
 			options: {
-				model: deps.config.model,
+				model: mainModel.model,
 				...permissionOptions,
 				settingSources: ["project", "user"],
 				systemPrompt: {
@@ -106,8 +111,8 @@ export async function executeChatQuery(
 					append: appendPrompt,
 				},
 				persistSession: true,
-				effort: deps.config.effort,
-				thinking: getThinkingConfig(deps.config.model),
+				effort: mainModel.effort,
+				thinking: getThinkingConfig(mainModel.model),
 				includePartialMessages: true,
 				agentProgressSummaries: true,
 				promptSuggestions: true,

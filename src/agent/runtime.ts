@@ -10,6 +10,7 @@ import type {
 type MessageParam = SDKUserMessage["message"];
 import { INTERRUPT_ACK } from "../channels/interrupt.ts";
 import type { PendingAttachment } from "../channels/types.ts";
+import { resolveModelRole } from "../config/model-roles.ts";
 import { buildProviderEnv } from "../config/providers.ts";
 import type { PhantomConfig } from "../config/types.ts";
 import type { EvolvedConfig } from "../evolution/types.ts";
@@ -238,6 +239,10 @@ export class AgentRuntime {
 
 		const runSdkQuery = async (useResume: boolean): Promise<void> => {
 			const permissionOptions = permissionOptionsFromConfig(this.config);
+			// Main agent role: model, effort and thinking come from the role
+			// resolver, read per query so a live config change applies to the
+			// next turn.
+			const mainModel = resolveModelRole(this.config, "main");
 			const mcpServers: Record<string, McpServerConfig | McpSdkServerConfigWithInstance> = this.mcpServerFactories
 				? Object.fromEntries(
 						await Promise.all(Object.entries(this.mcpServerFactories).map(async ([k, f]) => [k, await f()] as const)),
@@ -249,13 +254,13 @@ export class AgentRuntime {
 			const queryStream = query({
 				prompt: text,
 				options: {
-					model: this.config.model,
+					model: mainModel.model,
 					...permissionOptions,
 					settingSources: ["project", "user"],
 					systemPrompt: { type: "preset" as const, preset: "claude_code" as const, append: appendPrompt },
 					persistSession: true,
-					effort: this.config.effort,
-					thinking: getThinkingConfig(this.config.model),
+					effort: mainModel.effort,
+					thinking: getThinkingConfig(mainModel.model),
 					...(this.config.max_budget_usd > 0 ? { maxBudgetUsd: this.config.max_budget_usd } : {}),
 					abortController: controller,
 					env: { ...process.env, ...providerEnv },

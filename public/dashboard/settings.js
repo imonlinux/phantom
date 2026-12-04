@@ -891,7 +891,12 @@
 				return '<option value="' + esc(t.value) + '"' + (t.value === np.transport ? " selected" : "") + '>' + esc(t.label) + '</option>';
 			}).join("") +
 			'</select>' +
-			'<input class="dash-input" type="password" data-peer-new-field="token" value="" placeholder="bearer token" autocomplete="off" aria-label="New peer token">' +
+			// Render the typed token back so a mid-form re-render (any blur
+			// triggers one) does not visually wipe what the operator is
+			// typing. This is the unsaved draft value from this page session,
+			// never a stored credential: stored peer tokens stay write-only
+			// and render as value="" in the rows above.
+			'<input class="dash-input" type="password" data-peer-new-field="token" value="' + esc(np.token) + '" placeholder="bearer token" autocomplete="off" aria-label="New peer token">' +
 			'</div>' +
 			'<p class="dash-field-hint">The peer appears in the table above once saved. Name becomes the MCP server prefix (peer-&lt;name&gt;).</p>' +
 			'</div>'
@@ -1471,11 +1476,23 @@
 		}
 	}
 
+	// Clicking a button while a form field has focus fires blur on mousedown,
+	// and every blur re-renders the page, replacing the button between
+	// mousedown and mouseup. The browser then dispatches click on the common
+	// ancestor instead of the replacement button, so saveSection never runs
+	// and the save silently does nothing. preventDefault on mousedown stops
+	// the focus transfer, keeping the focused field focused (the draft is
+	// already synced on every input event) and the click landing normally.
+	function keepClickThroughBlur(btn) {
+		btn.addEventListener("mousedown", function (e) { e.preventDefault(); });
+	}
+
 	function wireButtons() {
 		var saveButtons = document.querySelectorAll("[data-save-section]");
 		for (var i = 0; i < saveButtons.length; i++) {
 			(function (btn) {
 				var key = btn.getAttribute("data-save-section");
+				keepClickThroughBlur(btn);
 				btn.addEventListener("click", function () { saveSection(key); });
 			})(saveButtons[i]);
 		}
@@ -1483,12 +1500,14 @@
 		for (var j = 0; j < discardButtons.length; j++) {
 			(function (btn) {
 				var key = btn.getAttribute("data-discard-section");
+				keepClickThroughBlur(btn);
 				btn.addEventListener("click", function () { askDiscard(key); });
 			})(discardButtons[j]);
 		}
 		var cadenceButtons = document.querySelectorAll("[data-cadence-preset]");
 		for (var k = 0; k < cadenceButtons.length; k++) {
 			(function (btn) {
+				keepClickThroughBlur(btn);
 				btn.addEventListener("click", function () {
 					var n = parseInt(btn.getAttribute("data-cadence-preset"), 10);
 					state.sections.evolution.draft.cadence_minutes = n;

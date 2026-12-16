@@ -1340,7 +1340,7 @@ export class NextcloudChannel implements Channel {
 
 		const rejectionMessage =
 			"Hi! I'm Phantom, a personal AI co-worker. I can only respond to my owner. " +
-			"If you need your own, check out github.com/ghostwright/phantom.";
+			"If you need your own, check out github.com/imonlinux/phantom.";
 
 		try {
 			await this.postToNextcloud(roomToken, rejectionMessage);

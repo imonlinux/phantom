@@ -7,7 +7,7 @@ import { setTriggerDeps, startServer } from "../server.ts";
 
 /**
  * Tests that the /trigger endpoint requires bearer token auth
- * with operator scope. Closes ghostwright/phantom#9.
+ * with operator scope.
  */
 describe("/trigger endpoint auth", () => {
 	const adminToken = "test-trigger-admin-token";

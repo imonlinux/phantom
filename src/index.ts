@@ -369,7 +369,7 @@ async function main(): Promise<void> {
 						"phantom-email": () =>
 							createEmailToolServer({
 								agentName: config.name,
-								domain: config.domain ?? "ghostwright.dev",
+								domain: config.domain ?? "example.com",
 								dailyLimit: Number(process.env.PHANTOM_EMAIL_DAILY_LIMIT) || 50,
 							}),
 					}

@@ -3,7 +3,7 @@ import { createEmailToolServer } from "../tool.ts";
 
 const defaultDeps = {
 	agentName: "phantom-dev",
-	domain: "ghostwright.dev",
+	domain: "example.com",
 	dailyLimit: 50,
 };
 

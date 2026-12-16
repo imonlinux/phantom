@@ -86,7 +86,7 @@ export class SlackChannel implements Channel {
 			if (dmChannelId) {
 				await this.app.client.chat.postMessage({
 					channel: dmChannelId,
-					text: `Hey! I'm ${this.phantomName}, a personal AI co-worker. I can only respond to my owner. If you need your own, check out github.com/ghostwright/phantom.`,
+					text: `Hey! I'm ${this.phantomName}, a personal AI co-worker. I can only respond to my owner. If you need your own, check out github.com/imonlinux/phantom.`,
 				});
 			}
 		} catch {

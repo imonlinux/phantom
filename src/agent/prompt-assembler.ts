@@ -192,7 +192,7 @@ function buildEnvironment(config: PhantomConfig): string {
 	lines.push("- The user uses this token to authenticate their requests");
 
 	if (process.env.RESEND_API_KEY) {
-		const emailDomain = config.domain ?? "ghostwright.dev";
+		const emailDomain = config.domain ?? "example.com";
 		const emailAddress = `${config.name}@${emailDomain}`;
 		lines.push("");
 		lines.push("You have your own email address and can send email:");

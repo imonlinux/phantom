@@ -187,7 +187,7 @@ const TELEGRAM_WEBHOOK_IP_RANGES = [
 // and private deployments. This is the default value.
 const DEFAULT_REJECTION_REPLY =
 	"Hi! I'm Phantom, a personal AI co-worker. I can only respond to my owner. " +
-	"<https://github.com/ghostwright/phantom>";
+	"<https://github.com/imonlinux/phantom>";
 
 /**
  * Extracts a quoted parent message from a Telegram reply_to_message for

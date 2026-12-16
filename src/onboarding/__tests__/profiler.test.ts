@@ -17,14 +17,14 @@ function createMockClient(overrides?: {
 						Promise.resolve(
 							overrides?.userInfo ?? {
 								user: {
-									real_name: "Cheema",
-									name: "cheema",
+									real_name: "Alex",
+									name: "alex",
 									tz_label: "Pacific Daylight Time",
 									is_admin: true,
 									is_owner: true,
 									profile: {
 										title: "Founder",
-										status_text: "Building Ghost OS",
+										status_text: "Building Acme OS",
 									},
 								},
 							},
@@ -51,7 +51,7 @@ function createMockClient(overrides?: {
 				: mock(() =>
 						Promise.resolve(
 							overrides?.teamInfo ?? {
-								team: { name: "Ghostwright" },
+								team: { name: "Acme" },
 							},
 						),
 					),
@@ -64,13 +64,13 @@ describe("profileOwner", () => {
 		const client = createMockClient();
 		const profile = await profileOwner(client, "U0A9P3CC5EE");
 
-		expect(profile.name).toBe("Cheema");
+		expect(profile.name).toBe("Alex");
 		expect(profile.title).toBe("Founder");
 		expect(profile.timezone).toBe("Pacific Daylight Time");
-		expect(profile.status).toBe("Building Ghost OS");
+		expect(profile.status).toBe("Building Acme OS");
 		expect(profile.isAdmin).toBe(true);
 		expect(profile.isOwner).toBe(true);
-		expect(profile.teamName).toBe("Ghostwright");
+		expect(profile.teamName).toBe("Acme");
 		expect(profile.channels).toEqual(["engineering", "infrastructure", "deploys", "general"]);
 	});
 
@@ -107,7 +107,7 @@ describe("profileOwner", () => {
 		const client = createMockClient({ teamInfoError: true });
 		const profile = await profileOwner(client, "U0A9P3CC5EE");
 
-		expect(profile.name).toBe("Cheema");
+		expect(profile.name).toBe("Alex");
 		expect(profile.teamName).toBeNull();
 	});
 
@@ -115,7 +115,7 @@ describe("profileOwner", () => {
 		const client = createMockClient({ conversationsError: true });
 		const profile = await profileOwner(client, "U0A9P3CC5EE");
 
-		expect(profile.name).toBe("Cheema");
+		expect(profile.name).toBe("Alex");
 		expect(profile.channels).toEqual([]);
 	});
 
@@ -137,7 +137,7 @@ describe("profileOwner", () => {
 		const client = createMockClient({
 			userInfo: {
 				user: {
-					name: "cheema_handle",
+					name: "alex_handle",
 					tz_label: "PST",
 					is_admin: false,
 					is_owner: false,
@@ -147,7 +147,7 @@ describe("profileOwner", () => {
 		});
 		const profile = await profileOwner(client, "U_TEST");
 
-		expect(profile.name).toBe("cheema_handle");
+		expect(profile.name).toBe("alex_handle");
 	});
 
 	test("returns null for empty title and status", async () => {
@@ -181,7 +181,7 @@ describe("profileOwner", () => {
 describe("hasPersonalizationData", () => {
 	test("returns true when name is not default", () => {
 		const profile: OwnerProfile = {
-			name: "Cheema",
+			name: "Alex",
 			title: null,
 			timezone: null,
 			status: null,

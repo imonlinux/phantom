@@ -28,7 +28,7 @@ afterEach(() => {
 
 describe("createWebUiToolServer", () => {
 	test("creates an MCP server with two tools", () => {
-		const server = createWebUiToolServer("https://phantom-dev.ghostwright.dev", "cheeks");
+		const server = createWebUiToolServer("https://phantom-dev.example.com", "cheeks");
 		expect(server).toBeDefined();
 		expect(server.name).toBe("phantom-web-ui");
 	});
@@ -36,7 +36,7 @@ describe("createWebUiToolServer", () => {
 
 describe("phantom_generate_login tool integration", () => {
 	test("generate login returns magic link with correct domain", async () => {
-		const server = createWebUiToolServer("https://phantom-dev.ghostwright.dev", "cheeks");
+		const server = createWebUiToolServer("https://phantom-dev.example.com", "cheeks");
 		// The tool server is an MCP SDK server. We test it by verifying the factory produces valid output.
 		expect(server).toBeDefined();
 	});
@@ -50,7 +50,7 @@ describe("phantom_generate_login tool integration", () => {
 		expect(session.magicToken).toBeDefined();
 
 		// Verify the tool server is created correctly
-		const server = createWebUiToolServer("https://phantom-dev.ghostwright.dev", "cheeks");
+		const server = createWebUiToolServer("https://phantom-dev.example.com", "cheeks");
 		expect(server.name).toBe("phantom-web-ui");
 
 		// Verify that createSession() still produces a sessionToken (it is used server-side

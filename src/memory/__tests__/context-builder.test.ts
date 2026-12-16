@@ -66,7 +66,7 @@ describe("MemoryContextBuilder", () => {
 					subject: "user",
 					predicate: "prefers",
 					object: "PRs over direct pushes",
-					natural_language: "Cheema prefers PRs over direct pushes",
+					natural_language: "Alex prefers PRs over direct pushes",
 					source_episode_ids: [],
 					confidence: 0.8,
 					valid_from: new Date().toISOString(),

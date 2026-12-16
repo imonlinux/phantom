@@ -26,7 +26,7 @@ describe("isValidMemoryFilePath", () => {
 	test("accepts canonical memory paths", () => {
 		expect(isValidMemoryFilePath("CLAUDE.md")).toBe(true);
 		expect(isValidMemoryFilePath("rules/no-friday.md")).toBe(true);
-		expect(isValidMemoryFilePath("memory/people/cheema.md")).toBe(true);
+		expect(isValidMemoryFilePath("memory/people/alex.md")).toBe(true);
 	});
 
 	test("rejects skills, plugins, agents subtrees", () => {

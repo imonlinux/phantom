@@ -330,7 +330,7 @@ describe("Dynamic Tools via MCP Protocol", () => {
 					jsonrpc: "2.0",
 					id: 2,
 					method: "tools/call",
-					params: { name: "phantom_hello", arguments: { name: "Cheema" } },
+					params: { name: "phantom_hello", arguments: { name: "Alex" } },
 				},
 				sessionId,
 			),

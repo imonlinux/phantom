@@ -126,9 +126,9 @@ domain: old.example.com
 		);
 		const saved = process.env.PHANTOM_DOMAIN;
 		try {
-			process.env.PHANTOM_DOMAIN = "new.ghostwright.dev";
+			process.env.PHANTOM_DOMAIN = "new.example.com";
 			const config = loadConfig(path);
-			expect(config.domain).toBe("new.ghostwright.dev");
+			expect(config.domain).toBe("new.example.com");
 		} finally {
 			if (saved !== undefined) {
 				process.env.PHANTOM_DOMAIN = saved;
@@ -148,9 +148,9 @@ name: phantom-dev
 		);
 		const saved = process.env.PHANTOM_NAME;
 		try {
-			process.env.PHANTOM_NAME = "cheema";
+			process.env.PHANTOM_NAME = "alex";
 			const config = loadConfig(path);
-			expect(config.name).toBe("cheema");
+			expect(config.name).toBe("alex");
 		} finally {
 			if (saved !== undefined) {
 				process.env.PHANTOM_NAME = saved;
@@ -170,9 +170,9 @@ name: phantom-dev
 		);
 		const saved = process.env.PHANTOM_NAME;
 		try {
-			process.env.PHANTOM_NAME = "  cheema  ";
+			process.env.PHANTOM_NAME = "  alex  ";
 			const config = loadConfig(path);
-			expect(config.name).toBe("cheema");
+			expect(config.name).toBe("alex");
 		} finally {
 			if (saved !== undefined) {
 				process.env.PHANTOM_NAME = saved;

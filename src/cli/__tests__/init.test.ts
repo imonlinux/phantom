@@ -317,13 +317,13 @@ describe("phantom init --yes (environment-aware)", () => {
 	});
 
 	test("reads PHANTOM_DOMAIN from environment", async () => {
-		process.env.PHANTOM_DOMAIN = "ghostwright.dev";
+		process.env.PHANTOM_DOMAIN = "example.com";
 		const { runInit } = await import("../init.ts");
 		await runInit(["--yes"]);
 
 		const raw = readFileSync("config/phantom.yaml", "utf-8");
 		const config = YAML.parse(raw);
-		expect(config.domain).toBe("ghostwright.dev");
+		expect(config.domain).toBe("example.com");
 	});
 
 	test("reads PHANTOM_EFFORT from environment", async () => {

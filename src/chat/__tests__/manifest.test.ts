@@ -34,8 +34,8 @@ describe("GET /chat/manifest.webmanifest", () => {
 			eventLog: new ChatEventLog(db),
 			attachmentStore: new ChatAttachmentStore(db),
 			streamBus: new StreamBus(),
-			getBootstrapData: () => ({ agent_name: "Cheema", evolution_gen: 0 }),
-			agentName: "Cheema",
+			getBootstrapData: () => ({ agent_name: "Alex", evolution_gen: 0 }),
+			agentName: "Alex",
 		});
 		// Manifest is served without auth so the browser's cookie-less
 		// PWA fetch still works. iOS falls back to manifest.name when
@@ -52,9 +52,9 @@ describe("GET /chat/manifest.webmanifest", () => {
 			scope: string;
 			display: string;
 		};
-		expect(body.name).toBe("Cheema");
-		expect(body.short_name).toBe("Cheema");
-		expect(body.description).toContain("Cheema");
+		expect(body.name).toBe("Alex");
+		expect(body.short_name).toBe("Alex");
+		expect(body.description).toContain("Alex");
 		expect(body.start_url).toBe("/chat/");
 		expect(body.scope).toBe("/chat/");
 		expect(body.display).toBe("standalone");

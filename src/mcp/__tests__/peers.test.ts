@@ -13,7 +13,7 @@ describe("PeerManager", () => {
 	test("addPeer adds a peer", () => {
 		const manager = new PeerManager();
 		manager.addPeer("swe-phantom", {
-			url: "https://swe.ghostwright.dev/mcp",
+			url: "https://swe.example.com/mcp",
 			token: "test-token",
 			description: "SWE Phantom",
 			enabled: true,

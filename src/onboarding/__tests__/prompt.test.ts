@@ -18,13 +18,13 @@ const mockRole: RoleTemplate = {
 };
 
 const fullProfile: OwnerProfile = {
-	name: "Cheema",
+	name: "Alex",
 	title: "Founder",
 	timezone: "Pacific Daylight Time",
-	status: "Building Ghost OS",
+	status: "Building Acme OS",
 	isAdmin: true,
 	isOwner: true,
-	teamName: "Ghostwright",
+	teamName: "Acme",
 	channels: ["engineering", "infrastructure", "deploys"],
 };
 
@@ -97,7 +97,7 @@ describe("buildOnboardingPrompt with owner profile", () => {
 
 	test("includes owner name", () => {
 		const prompt = buildOnboardingPrompt(mockRole, "Scout", fullProfile);
-		expect(prompt).toContain("Cheema");
+		expect(prompt).toContain("Alex");
 	});
 
 	test("includes owner title", () => {
@@ -107,7 +107,7 @@ describe("buildOnboardingPrompt with owner profile", () => {
 
 	test("includes workspace name", () => {
 		const prompt = buildOnboardingPrompt(mockRole, "Scout", fullProfile);
-		expect(prompt).toContain("Ghostwright");
+		expect(prompt).toContain("Acme");
 	});
 
 	test("includes timezone", () => {
@@ -117,7 +117,7 @@ describe("buildOnboardingPrompt with owner profile", () => {
 
 	test("includes status text", () => {
 		const prompt = buildOnboardingPrompt(mockRole, "Scout", fullProfile);
-		expect(prompt).toContain("Building Ghost OS");
+		expect(prompt).toContain("Building Acme OS");
 	});
 
 	test("includes channel names", () => {

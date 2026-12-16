@@ -410,7 +410,7 @@ describe("P5.5: Security hardening", () => {
 
 		expect(sentReplies.length).toBe(1);
 		expect(sentReplies[0].text).toContain("Phantom");
-		expect(sentReplies[0].text).toContain("github.com/ghostwright/phantom");
+		expect(sentReplies[0].text).toContain("github.com/imonlinux/phantom");
 	});
 });
 

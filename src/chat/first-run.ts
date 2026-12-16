@@ -56,7 +56,7 @@ export async function handleFirstRun(
 		db.run("UPDATE first_run_state SET bootstrap_magic_hash = ? WHERE id = 1", [hash]);
 
 		try {
-			await sendLoginEmail(ownerEmail, magicUrl, config.name, config.domain ?? "ghostwright.dev");
+			await sendLoginEmail(ownerEmail, magicUrl, config.name, config.domain ?? "example.com");
 			db.run("UPDATE first_run_state SET email_sent_at = datetime('now') WHERE id = 1");
 			console.log(`[first-run] Login email sent to ${ownerEmail}`);
 		} catch (err: unknown) {

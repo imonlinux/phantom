@@ -36,14 +36,14 @@ function createMockSlackClient(): SlackProfileClient {
 			info: mock(() =>
 				Promise.resolve({
 					user: {
-						real_name: "Cheema",
-						name: "cheema",
+						real_name: "Alex",
+						name: "alex",
 						tz_label: "Pacific Daylight Time",
 						is_admin: true,
 						is_owner: true,
 						profile: {
 							title: "Founder",
-							status_text: "Building Ghost OS",
+							status_text: "Building Acme OS",
 						},
 					},
 				}),
@@ -57,7 +57,7 @@ function createMockSlackClient(): SlackProfileClient {
 		team: {
 			info: mock(() =>
 				Promise.resolve({
-					team: { name: "Ghostwright" },
+					team: { name: "Acme" },
 				}),
 			),
 		},
@@ -178,8 +178,8 @@ describe("startOnboarding with profiling", () => {
 
 		expect(slack.sendDm).toHaveBeenCalledTimes(1);
 		const text = slack.sendDm.mock.calls[0][1] as string;
-		expect(text).toContain("Hey Cheema");
-		expect(text).toContain("Ghostwright");
+		expect(text).toContain("Hey Alex");
+		expect(text).toContain("Acme");
 		expect(text).toContain("Scout");
 	});
 
@@ -191,7 +191,7 @@ describe("startOnboarding with profiling", () => {
 		await startOnboarding(slack as never, target, "Scout", mockRole, db, client);
 
 		const text = slack.sendDm.mock.calls[0][1] as string;
-		expect(text).toContain("Ghostwright");
+		expect(text).toContain("Acme");
 		expect(text).toContain("learn from every conversation");
 	});
 
@@ -203,9 +203,9 @@ describe("startOnboarding with profiling", () => {
 		const profile = await startOnboarding(slack as never, target, "Scout", mockRole, db, client);
 
 		expect(profile).not.toBeNull();
-		expect(profile?.name).toBe("Cheema");
+		expect(profile?.name).toBe("Alex");
 		expect(profile?.title).toBe("Founder");
-		expect(profile?.teamName).toBe("Ghostwright");
+		expect(profile?.teamName).toBe("Acme");
 	});
 
 	test("falls back to generic intro when profiling fails", async () => {

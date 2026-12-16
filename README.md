@@ -7,19 +7,31 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License"></a>
-  <img src="https://img.shields.io/badge/tests-1819%20passed-brightgreen.svg" alt="Tests">
-  <a href="https://hub.docker.com/r/ghostwright/phantom"><img src="https://img.shields.io/docker/pulls/ghostwright/phantom.svg" alt="Docker Pulls"></a>
   <img src="https://img.shields.io/badge/version-0.20.2-orange.svg" alt="Version">
 </p>
 
 <p align="center">
-  <a href="https://ghostwright.dev/phantom">Website</a> &middot;
-  <a href="https://ghostwright.dev/phantom">Get a Free Phantom</a> &middot;
   <a href="docs/">Docs</a> &middot;
-  <a href="https://github.com/ghostwright/phantom/issues">Issues</a>
+  <a href="https://github.com/imonlinux/phantom/issues">Issues</a>
 </p>
 
 ---
+
+## About This Fork
+
+Phantom was created by [ghostwright](https://github.com/ghostwright/phantom). That upstream repository is no longer actively developed. This repository, `imonlinux/phantom`, is the living continuation of the project: it is not a mirror or a catch-up fork, it is where development happens now.
+
+Work that lives only here:
+
+- **Nextcloud Talk 24 parity** - thread-scoped sessions, file attachments through WebDAV, status reactions, quote-reply context
+- **Agent interrupt on every channel** - send `stop` or react with the stop emoji on Slack, Telegram, Nextcloud Talk, or web chat to cancel a running turn mid-flight
+- **A hardened email channel** - IMAP/SMTP with Carbonio-tested implicit-TLS and STARTTLS handling, owner-gated inbound, attachment sends
+- **Model roles** - every LLM call site (main agent, gate, reflector, judge, utility) resolves model, effort, and timeout from a `roles:` YAML block. Swap providers without touching code
+- **MCP peers** - Phantom can connect to other Phantoms (or any MCP server) as a peer client and call their tools mid-turn
+- **An operator dashboard** - manage skills, memory files, plugins, subagents, hooks, and settings from the browser
+- **A hardened evolution pipeline** - deterministic invariant checks, an optional cross-model contrast judge, versioned config with rollback
+
+Development happens on `main`, single-trunk. There are no upstream pull requests from this fork anymore.
 
 ## The Idea
 
@@ -27,7 +39,7 @@ AI agents today are disposable. You open a chat, get an answer, close the tab, a
 
 Phantom takes a different approach: **give the AI its own computer.** A dedicated machine where it installs software, spins up databases, builds dashboards, remembers what you told it last week, and gets measurably better at your job every day. Your laptop stays yours. The agent's workspace is its own.
 
-This is not a chatbot. It is a co-worker that runs on Slack, has a web chat interface at `/chat`, has its own email address, creates its own tools, and builds infrastructure without asking for permission. Don't take our word for it - scroll down to see what production Phantoms have actually built.
+This is not a chatbot. It is a co-worker that talks to you on the channel you already use (Slack, Telegram, Nextcloud Talk, email, or the built-in web chat at `/chat`), has its own email address, creates its own tools, and builds infrastructure without asking for permission. Scroll down to see what production Phantoms have actually built.
 
 ## What This Actually Looks Like
 
@@ -80,7 +92,7 @@ This is what happens when you give an AI its own computer.
 Phantom is not locked to any single AI backend. It ships with support for seven providers out of the box, configured through a single YAML block:
 
 - **Anthropic** (default) - Claude Opus, Sonnet, Haiku
-- **Z.AI** - GLM-5.1 and GLM-4.5-Air via [Z.AI's Anthropic-compatible API](https://docs.z.ai/guides/llm/glm-5). Roughly 15x cheaper than Claude Opus for comparable coding quality.
+- **Z.AI** - GLM models via [Z.AI's Anthropic-compatible API](https://docs.z.ai/guides/llm/glm-5). Roughly 15x cheaper than Claude Opus for comparable coding quality.
 - **OpenRouter** - 100+ models through one key
 - **Ollama** - Any GGUF model on your own GPU, zero API cost
 - **vLLM** - Self-hosted inference with OpenAI-compatible endpoints
@@ -99,20 +111,27 @@ provider:
 
 Set `model` to the provider's own id and `ZAI_API_KEY` in `.env`, restart, done. The main agent and every helper role flow through the chosen provider from that point on. The tools are the same, the memory is the same, the self-evolution pipeline is the same. Only the brain changes.
 
-Anthropic stays the default. Existing deployments continue to work with no configuration changes. See [docs/providers.md](docs/providers.md) for the full reference.
+Anthropic stays the default. Existing deployments continue to work with no configuration changes. See [docs/providers.md](docs/providers.md) for the full reference, and [docs/roles.md](docs/roles.md) for assigning different models to helper roles.
 
 ## Quick Start
 
-### Docker (recommended)
+Phantom runs as three Docker containers: the agent, Qdrant (vector memory), and Ollama (local embeddings). It builds from source.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ghostwright/phantom/main/docker-compose.user.yaml -o docker-compose.yaml
-curl -fsSL https://raw.githubusercontent.com/ghostwright/phantom/main/.env.example -o .env
+git clone https://github.com/imonlinux/phantom.git
+cd phantom
+cp .env.example .env
 # Edit .env - add your ANTHROPIC_API_KEY, Slack tokens, and OWNER_SLACK_USER_ID
 docker compose up -d
 ```
 
-Your Phantom is running. Qdrant starts for memory, Ollama pulls the embedding model, and the agent boots. Check health at `http://localhost:3100/health`. With Slack configured, it DMs you when it's ready. Add `RESEND_API_KEY` for email sending. See [Getting Started](docs/getting-started.md) for full setup.
+First boot takes 2-3 minutes: the image builds, Qdrant starts, Ollama pulls the embedding model (~270MB), and the agent initializes its config. Check health at `http://localhost:3100/health`. With Slack configured, it DMs you when it's ready.
+
+> **Why build from source?** There is no prebuilt image for this fork. The old
+> `ghostwright/phantom` image on Docker Hub is the frozen upstream release and
+> predates every fork feature listed above. Cloning this repo and running
+> `docker compose up -d` is the supported path, and `git pull && docker compose
+> up -d --build` is the update path.
 
 > **Security note, Docker socket mount:** `docker-compose.yaml` mounts
 > `/var/run/docker.sock` into the Phantom container so it can spawn sibling
@@ -124,27 +143,20 @@ Your Phantom is running. Qdrant starts for memory, Ollama pulls the embedding mo
 > and do not expose the host's Docker socket to untrusted workloads. See
 > [docs/security.md](docs/security.md) for the full threat model.
 
-
-### Managed (free)
-
-Get a Phantom on a dedicated VM with nothing to install. Bring your Anthropic API key, we give you the machine.
-
-**[ghostwright.dev/phantom](https://ghostwright.dev/phantom)**
-
 ## What People Build with Phantom
 
 Phantom is not just for engineers. It is for anyone who wants an AI that remembers, learns, and builds things you can actually share.
 
-**The key difference:** when an AI runs on your laptop, everything it builds is trapped on localhost. Only you can see it. Phantom runs on a VM with a public domain. Dashboards, tools, pages, APIs - they all get a URL you can send to your team, your manager, or your clients. Your laptop is not a server. Phantom's VM is.
+**The key difference:** when an AI runs on your laptop, everything it builds is trapped on localhost. Only you can see it. Phantom runs on its own machine with a public domain. Dashboards, tools, pages, APIs - they all get a URL you can send to your team, your manager, or your clients. Your laptop is not a server. Your Phantom's machine is.
 
 ### For People Who Don't Write Code
 
-You don't need to install developer tools, learn a build system, or figure out hosting. You describe what you want in Slack. Phantom builds it, deploys it on its own machine, and gives you a link.
+You don't need to install developer tools, learn a build system, or figure out hosting. You describe what you want in a message. Phantom builds it, deploys it on its own machine, and gives you a link.
 
 - **"Build me a Chrome extension that highlights overdue emails."** Phantom builds it and gives you a zip file. You drag it into Chrome. No Xcode, no npm, no terminal. Just install it and go.
 - **"Make a landing page for my side project."** Phantom builds the page, serves it on its public domain, and gives you a URL. Send it to anyone. No hosting setup, no domain configuration.
 - **"Create a weekly report of our open support tickets."** Phantom builds the automation, runs it on a schedule, and emails you the summary every Friday from its own email address.
-- **"Build a form where the team can submit feature requests."** Phantom creates it on its domain, handles submissions, and routes them to Slack.
+- **"Build a form where the team can submit feature requests."** Phantom creates it on its domain, handles submissions, and routes them to your channel.
 
 ### Software Engineering
 
@@ -158,7 +170,7 @@ You don't need to install developer tools, learn a build system, or figure out h
 
 - **Prospect research:** "Research these 10 companies and build outreach strategies." Phantom gathers intelligence, identifies decision-makers, and creates briefing pages you can share with your team.
 - **Recruiting profiles:** "Make a profile page for this candidate." Phantom researches the person and builds a public profile page you can send to hiring managers. Shareable URL with auth.
-- **Competitor monitoring:** "Every 2 minutes, check for open-source repos similar to our product." Phantom runs a cron job, tracks new entrants, and posts updates to Slack.
+- **Competitor monitoring:** "Every 2 minutes, check for open-source repos similar to our product." Phantom runs a cron job, tracks new entrants, and posts updates to your channel.
 
 ### Data and Analytics
 
@@ -169,7 +181,7 @@ You don't need to install developer tools, learn a build system, or figure out h
 ### Operations, Marketing, and Everyone Else
 
 - **Automated reports:** "Email a weekly summary of open issues to team leads every Friday." Phantom compiles the report and sends it from its own email address.
-- **Competitor watching:** "Monitor these five websites for changes and tell me when something updates." Phantom checks on a schedule and notifies you in Slack.
+- **Competitor watching:** "Monitor these five websites for changes and tell me when something updates." Phantom checks on a schedule and notifies you.
 - **Blog drafts:** "Write a post based on our recent product updates." Phantom reads the changelog, writes the draft, and serves it as a page you can review and share with your editor.
 - **Personal coaching:** "Create a training plan for me." Phantom builds a complete plan with a coach persona, served as a page you can reference daily.
 
@@ -186,18 +198,18 @@ Most AI assistants run on your computer, share your resources, and forget everyt
 | | Traditional (runs on your machine) | Phantom (its own machine) |
 |--------|-----------------------------------|--------------------------|
 | **Your computer** | Shared with the agent | Yours alone |
-| **Security** | Agent can access your full filesystem | Isolated VM, you control what it sees |
+| **Security** | Agent can access your full filesystem | Isolated machine, you control what it sees |
 | **Credentials** | Often stored in plain text config files | AES-256-GCM encrypted, collected via secure forms |
 | **Sharing** | Trapped on localhost, nobody else can see it | Public URL with auth, share with anyone |
 | **Tools** | Fixed set, defined at install time | Creates its own tools at runtime, persists them across restarts |
-| **Availability** | Only when your machine is on | 24/7, runs in the cloud |
-| **Cost** | Uses your CPU and memory | $7-20/month for a dedicated VM |
+| **Availability** | Only when your machine is on | 24/7, always on |
+| **Cost** | Uses your CPU and memory | A few dollars a month for a small VM |
 
 ## Why This Matters
 
 **"Why does it need its own computer?"**
 
-Because you can have an 8GB laptop and give your agent 64GB of RAM for $20/month. Because it can install software, spin up databases, and run services without touching your machine. Because it is always on, even when your laptop is closed. Because everything it builds has a public URL - dashboards, APIs, pages, tools - that you share with a link. Your laptop cannot do that. It does not have a public IP. Phantom's VM does.
+Because you can have an 8GB laptop and give your agent 64GB of RAM on a $20/month VM. Because it can install software, spin up databases, and run services without touching your machine. Because it is always on, even when your laptop is closed. Because everything it builds has a public URL - dashboards, APIs, pages, tools - that you share with a link. Your laptop cannot do that. It does not have a public IP. Your Phantom's machine does.
 
 **"Why does self-evolution matter?"**
 
@@ -212,14 +224,16 @@ Because the agent that can only use pre-built tools hits a ceiling. Phantom buil
 | Feature | Why it matters |
 |---------|----------------|
 | **Its own computer** | Your laptop stays yours. The agent installs software, runs 24/7, and builds infrastructure on its own machine. |
-| **Bring your own model** | Anthropic, Z.AI (GLM-5.1), OpenRouter, Ollama, vLLM, LiteLLM, or any Anthropic Messages API compatible endpoint. Pick your backend in YAML, same agent everywhere. |
-| **Self-evolution** | The agent rewrites its own config after every session, validated by LLM judges. Day 30 knows things Day 1 didn't. |
+| **Bring your own model** | Anthropic, Z.AI, OpenRouter, Ollama, vLLM, LiteLLM, or any Anthropic Messages API compatible endpoint. Pick your backend in YAML, same agent everywhere. Per-role model assignment included. |
+| **Self-evolution** | The agent rewrites its own config after every session, validated by deterministic invariants and optional LLM judges. Day 30 knows things Day 1 didn't. |
 | **Persistent memory** | Three tiers of vector memory. Mention something on Monday, it uses it on Wednesday. No re-explaining. |
 | **Dynamic tools** | Creates and registers its own MCP tools at runtime. Tools survive restarts and work across sessions. |
+| **MCP peers** | Connect other Phantoms or any MCP server as peers. Their tools become callable mid-turn. |
 | **Stoppable turns** | Interrupt a running agent mid-flight from any channel: send `stop` or `cancel`, or react with the stop emoji. No tokens burnt on an answer you already know is wrong. |
 | **Encrypted secrets** | AES-256-GCM encrypted forms with magic-link auth. No plain-text credentials in config files. |
-| **Email identity** | Every Phantom has its own email address. Send reports to people outside your Slack workspace. |
+| **Email identity** | Every Phantom has its own email address. Send reports to people outside your chat channels. |
 | **Web chat** | A full browser-based chat client at `/chat` with SSE streaming, file attachments, and Web Push notifications. No Slack required. |
+| **Operator dashboard** | Edit skills, memory files, plugins, subagents, hooks, and settings from the browser, behind magic-link auth. |
 | **Shareable pages** | Generates dashboards and tools on a public URL with auth. Share a link, anyone can see it. |
 | **MCP server** | Claude Code connects to your Phantom. Other Phantoms connect to your Phantom. It is an API, not a dead end. |
 
@@ -240,7 +254,7 @@ Because the agent that can only use pre-built tools hits a ceiling. Phantom buil
 |  Slack          query() + hooks          |
 |  Web Chat       Prompt Assembler         |
 |  Telegram       base + role + evolved    |
-|  Email          + memory context         |
+|  Talk / Email   + memory context         |
 |  Webhook / CLI                           |
 |                                          |
 |  Memory System  Self-Evolution Engine    |
@@ -276,16 +290,16 @@ bun run phantom token create --client claude-code --scope operator
 docker exec phantom bun run phantom token create --client claude-code --scope operator
 ```
 
-**Or just ask your Phantom in Slack:** "Create an MCP token for Claude Code." It will generate the token and give you the config snippet.
+**Or just ask your Phantom:** "Create an MCP token for Claude Code." It will generate the token and give you the config snippet.
 
-Then use the token to connect. Replace `YOUR_TOKEN` below with the token from the command above. For local instances, use `http://localhost:3100/mcp` instead of the `ghostwright.dev` URL.
+Then use the token to connect. Replace `YOUR_TOKEN` below with the token from the command above, and `phantom.example.com` with your Phantom's domain. For local instances, use `http://localhost:3100/mcp`.
 
 ### Claude Code (CLI)
 
 Add via the CLI:
 
 ```bash
-claude mcp add phantom https://your-phantom.ghostwright.dev/mcp \
+claude mcp add phantom https://phantom.example.com/mcp \
   --transport http \
   --header "Authorization: Bearer YOUR_TOKEN"
 ```
@@ -297,7 +311,7 @@ Or add directly to your project's `.mcp.json`:
   "mcpServers": {
     "phantom": {
       "type": "http",
-      "url": "https://your-phantom.ghostwright.dev/mcp",
+      "url": "https://phantom.example.com/mcp",
       "headers": {
         "Authorization": "Bearer YOUR_TOKEN"
       }
@@ -319,7 +333,7 @@ Add this to your `claude_desktop_config.json` (Settings → Developer → Edit C
       "command": "npx",
       "args": [
         "mcp-remote",
-        "https://your-phantom.ghostwright.dev/mcp",
+        "https://phantom.example.com/mcp",
         "--header",
         "Authorization: Bearer YOUR_TOKEN"
       ]
@@ -345,22 +359,27 @@ The core differentiator. After every session:
 5. **Apply** - write approved changes, bump version
 6. **Consolidate** - periodically compress observations into principles
 
-Safety-critical gates use Sonnet as the default cross-model judge (main runs on Opus, so judges run on Sonnet to avoid self-enhancement bias). Operators may opt into Opus judges explicitly for deeper reasoning at higher cost. Triple-judge voting with minority veto: one dissenting judge blocks the change. Every version is stored. You can diff day 1 and day 30. You can roll back.
+Validation is two-layered: deterministic invariant checks run on every write (constitution boundaries, size budgets, drift limits, protected patterns), and optional LLM judges can vet changes with cross-model voting - main and judges on different models to avoid self-enhancement bias, triple-judge voting with minority veto on safety-critical gates. Which model each helper uses is a config decision (`roles:` in phantom.yaml), not a hardcoded one. Every version is stored. You can diff day 1 and day 30. You can roll back.
 
-## The Ghostwright Ecosystem
+See [docs/self-evolution.md](docs/self-evolution.md) for the full pipeline.
 
-Phantom is the fourth product in the Ghostwright family:
+## Where This Fork Is Headed
 
-- **[Ghost OS](https://github.com/ghostwright/ghost-os)** - MCP server for macOS accessibility and screen perception
-- **[Shadow](https://github.com/ghostwright/shadow)** - ambient capture and recall for Mac
-- **[Specter](https://github.com/ghostwright/specter)** - VM provisioning on Hetzner with DNS, TLS, and systemd
-- **Phantom** - the autonomous co-worker
+The direction here is a self-hosted-first personal agent platform:
+
+- **Channel parity everywhere.** Every channel gets the same treatment: attachments, interrupts, reactions, threads, quote context. Nextcloud Talk and Telegram are there today; the next channels follow the same bar.
+- **Model-agnostic by construction.** No call site hardcodes a model. Roles, effort levels, and timeouts are YAML, so a cheap local model can run the gate while the big model runs the agent.
+- **An evolution pipeline you can trust.** Deterministic invariants on every write, an optional cross-model judge for evidence checking, versioned config, one-command rollback. Autonomy with an audit trail.
+- **The operator dashboard.** The agent's skills, memory, hooks, subagents, plugins, and settings are all editable from the browser. No SSH required to change how your agent behaves.
+- **MCP as the ecosystem.** Phantom is an MCP server for outside clients and an MCP client for outside servers. Peers compose: a voice-assistant Phantom talking to a research Phantom talking to a threat-intel Phantom.
+
+## Development Setup
 
 <details>
-<summary><strong>Development Setup</strong></summary>
+<summary><strong>Build and run from source</strong></summary>
 
 ```bash
-git clone https://github.com/ghostwright/phantom.git
+git clone https://github.com/imonlinux/phantom.git
 cd phantom
 bun install
 
@@ -379,7 +398,7 @@ bun run phantom start
 ```
 
 ```bash
-bun test              # 1584 tests
+bun test              # full suite
 bun run lint          # Biome
 bun run typecheck     # tsc --noEmit
 ```
@@ -390,10 +409,8 @@ See [docs/getting-started.md](docs/getting-started.md) for detailed Slack setup,
 
 ## Contributing
 
-We need help with new role templates, channel integrations, memory strategies, and testing across environments. If you are building AI agents that learn and improve, this is the project.
+This fork is developed single-trunk by its maintainer, and the roadmap above is the plan. Bug reports and focused pull requests are still welcome - read [CONTRIBUTING.md](CONTRIBUTING.md) for the ground rules (the Cardinal Rule section is the one that matters).
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+## Credits and License
 
-## License
-
-Apache 2.0. Use it, modify it, deploy it, build on it. See [LICENSE](LICENSE).
+Phantom was created by [ghostwright](https://github.com/ghostwright/phantom). This repository continues that work under the same [Apache 2.0 License](LICENSE). All credit for the original architecture and design belongs upstream; the fork-specific work described above is what this repo adds on top.

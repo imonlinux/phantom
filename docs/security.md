@@ -146,19 +146,18 @@ When LLM judges are enabled, triple-judge voting with minority veto is used for 
 - API keys are provided via environment variables, never stored in config files
 - `config/channels.yaml` uses `${ENV_VAR}` substitution so tokens stay in the environment
 - MCP tokens are stored as SHA-256 hashes, not plaintext
-- On Specter VMs, secrets are injected via cloud-init and deleted after boot
+- On cloud VMs, inject secrets at boot (cloud-init, or `.env` + compose `env_file`) and avoid committing them anywhere persistent
 - `phantom init` writes tokens to `.env.local` (gitignored) when provided interactively, but skips `.env.local` when tokens come from environment variables (avoids duplicating secrets)
 
-## Network Security (Specter VMs)
+## Network Security
 
-When deployed via Specter:
+Recommended posture when deploying on a public VM:
 
-- Dual firewall (Hetzner Cloud Firewall + ufw), ports 22/80/443 only
-- Caddy provides automatic TLS via Let's Encrypt
-- systemd hardening: NoNewPrivileges, ProtectSystem=strict, ProtectHome=read-only, PrivateTmp
+- Host firewall (ufw or provider firewall), ports 22/80/443 only
+- A reverse proxy (Caddy, nginx) provides automatic TLS via Let's Encrypt
+- systemd hardening for bare-metal runs: NoNewPrivileges, ProtectSystem=strict, ProtectHome=read-only, PrivateTmp
 - fail2ban for SSH brute-force protection
-- The agent process runs as the `specter` user, not root
-- Memory limits: 2GB max, 1.5GB high watermark, 256 max tasks
+- The agent container runs as the non-root `phantom` user (uid 999), not root; bare-metal runs should also use an unprivileged user
 
 ## Audit Logging
 

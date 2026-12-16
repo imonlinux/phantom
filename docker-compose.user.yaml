@@ -2,6 +2,13 @@
 #
 # Run Phantom from Docker Hub without cloning the repo.
 #
+# WARNING: This pulls the original upstream image (ghostwright/phantom),
+# which is FROZEN and does not contain any of this fork's features
+# (Talk 24 parity, agent interrupt, model roles, MCP peers, operator
+# dashboard, hardened evolution). The supported way to run this fork is
+# a source build: clone https://github.com/imonlinux/phantom and run
+# `docker compose up -d` with the main docker-compose.yaml.
+#
 # Quick start:
 #   1. Copy .env.example to .env and fill in your values
 #   2. docker compose -f docker-compose.user.yaml up -d
@@ -10,7 +17,7 @@
 # Stop (keeps all data):   docker compose -f docker-compose.user.yaml down
 # Destroy all data:        docker compose -f docker-compose.user.yaml down -v
 #
-# Docs: https://github.com/ghostwright/phantom
+# Docs: https://github.com/imonlinux/phantom
 
 services:
   # =========================================================================

@@ -1,8 +1,8 @@
 # Contributing to Phantom
 
-Thank you for wanting to contribute. Phantom is a small, opinionated project and we are genuinely grateful for every PR, bug report, and idea.
+Thank you for wanting to contribute. Phantom was created by [ghostwright](https://github.com/ghostwright/phantom); this repository is the living continuation of that work, maintained by imonlinux as a small, opinionated project. We are genuinely grateful for every PR, bug report, and idea.
 
-We need help with specific things: new role templates, channel integrations (Discord, Microsoft Teams), memory strategies, evolution pipeline improvements, test coverage, documentation, and UI improvements for the web canvas. If any of those sound interesting, you are in the right place.
+Development happens on `main`, single-trunk, and the roadmap direction is set by the maintainer. Focused bug fixes and well-scoped features are welcome; check the issue tracker first so nothing lands out of step with the plan.
 
 This guide will get you from zero to a running Phantom with passing tests in under 10 minutes.
 
@@ -16,7 +16,7 @@ This guide will get you from zero to a running Phantom with passing tests in und
 
 ```bash
 # Clone and install
-git clone https://github.com/ghostwright/phantom.git
+git clone https://github.com/imonlinux/phantom.git
 cd phantom
 bun install
 
@@ -87,7 +87,7 @@ If you are unsure whether something belongs in TypeScript or in a prompt, open a
 ## Running Tests
 
 ```bash
-# Run the full suite (1,819 tests)
+# Run the full suite
 bun test
 
 # Run a single test file
@@ -155,9 +155,7 @@ The key files to understand before contributing:
 
 ## Getting Help
 
-If you have questions about the codebase, architecture, or whether an approach makes sense, open an issue or start a discussion. We would rather help you get it right than have you guess.
-
-You can also reach the maintainer directly at cheemawrites@gmail.com.
+If you have questions about the codebase, architecture, or whether an approach makes sense, open an issue on the [issue tracker](https://github.com/imonlinux/phantom/issues). We would rather help you get it right than have you guess.
 
 ## License
 

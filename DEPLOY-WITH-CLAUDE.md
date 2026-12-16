@@ -21,13 +21,14 @@ Please walk me through this interactively, one step at a time. Ask me for inform
 
 ## Step 1: Download the files
 
-Download the Docker Compose file and env template:
+Clone the repo and create the env file:
 
 ```bash
-mkdir phantom && cd phantom
-curl -fsSL https://raw.githubusercontent.com/ghostwright/phantom/main/docker-compose.user.yaml -o docker-compose.yaml
-curl -fsSL https://raw.githubusercontent.com/ghostwright/phantom/main/.env.example -o .env
+git clone https://github.com/imonlinux/phantom.git && cd phantom
+cp .env.example .env
 ```
+
+Phantom builds from source with `docker compose up -d`. There is no prebuilt image for this fork.
 
 ## Step 2: Create the Slack App
 
@@ -37,7 +38,7 @@ Tell me to do these steps manually (you cannot do them for me):
 2. Click "Create New App" > "From an app manifest"
 3. Select my workspace
 4. Switch to the YAML tab
-5. Paste the manifest from https://raw.githubusercontent.com/ghostwright/phantom/main/slack-app-manifest.yaml
+5. Paste the manifest from https://raw.githubusercontent.com/imonlinux/phantom/main/slack-app-manifest.yaml
 6. Click Create
 7. Click "Install to Workspace" > Allow
 8. After creating, go to Settings > Basic Information and change the app name to whatever I want my Phantom to be called
@@ -68,7 +69,7 @@ PHANTOM_NAME=<whatever name I chose>
 
 Optional additions:
 - `PHANTOM_MODEL=claude-opus-4-7` (default) or `claude-sonnet-4-6` for lower cost
-- `RESEND_API_KEY=<key>` if the user wants email sending from {name}@ghostwright.dev
+- `RESEND_API_KEY=<key>` if the user wants email sending from the chat-login flow (see .env.example)
 
 Show me the file (with secrets redacted) so I can confirm it looks right.
 
@@ -121,7 +122,7 @@ For HTTPS with a custom domain, set up Caddy as a reverse proxy (see docs/gettin
 - OWNER_SLACK_USER_ID controls who can interact with the Phantom (only that person gets responses)
 - The Phantom DMs the owner directly on first start
 - The .env file contains secrets and must NOT be committed to git
-- To update later: `docker compose pull phantom && docker compose up -d phantom`
+- To update later: `git pull && docker compose up -d --build phantom` (source build; data lives on named volumes and survives rebuilds)
 
 ---
 

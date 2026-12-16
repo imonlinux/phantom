@@ -2,7 +2,7 @@
 
 Phantom is an autonomous AI co-worker that runs as a persistent Bun process on a VM. It wraps the Claude Agent SDK as a subprocess (Anthropic by default, swappable via a `provider:` config block to Z.AI/GLM-5.1, OpenRouter, Ollama, vLLM, LiteLLM, or any Anthropic Messages API compatible endpoint). It maintains vector-backed memory across sessions, rewrites its own configuration through a validated self-evolution engine, communicates via Slack/Web Chat/Telegram/Nextcloud Talk/Email/Webhook, and exposes all capabilities as an MCP server. 70,000+ lines of TypeScript, 2,263 tests. Apache 2.0.
 
-This repository (`imonlinux/phantom`) is a fork of `ghostwright/phantom`, whose public development is frozen. The fork is the living codebase: channel work (Talk 24 parity, agent interrupt), the email channel hardening, and all ongoing fixes land here.
+This repository (`imonlinux/phantom`) is the living continuation of `ghostwright/phantom`, whose public development is frozen. Upstream contribution efforts are closed; all development lands here: channel work (Talk 24 parity, agent interrupt), the email channel hardening, model roles, MCP peers, the operator dashboard, and ongoing fixes. The documentation is written for this fork, not upstream.
 
 ## Tech Stack
 
@@ -16,7 +16,7 @@ This repository (`imonlinux/phantom`) is a fork of `ghostwright/phantom`, whose 
 | Chat Client | React 19 + Vite + shadcn/ui + Tailwind v4 SPA at `/chat` |
 | Web UI | Tailwind v4 Browser CDN + DaisyUI v5, static files from public/ |
 | MCP | Streamable HTTP on /mcp, bearer token auth, 17+ tools |
-| Infrastructure | Docker (compose), Specter VMs (Hetzner), systemd (bare metal) |
+| Infrastructure | Docker (compose), any VM, systemd (bare metal) |
 | Lint/Format | Biome |
 | Test | bun:test |
 
@@ -203,10 +203,10 @@ cp .env.example .env   # add ANTHROPIC_API_KEY + Slack tokens
 docker compose up -d
 ```
 
-**Bare metal (Specter VMs, production):**
+**Bare metal (rsync, production):**
 ```bash
-rsync -az --exclude='config' --exclude='phantom-config' --exclude='data' --exclude='.env*' --exclude='*.db' src/ config/ package.json specter@<IP>:/home/specter/phantom/
-ssh specter@<IP> "cd /home/specter/phantom && bun install --production"
+rsync -az --exclude='config' --exclude='phantom-config' --exclude='data' --exclude='.env*' --exclude='*.db' src/ config/ package.json <user>@<host>:/home/<user>/phantom/
+ssh <user>@<host> "cd /home/<user>/phantom && bun install --production"
 # Restart the process (systemd or nohup)
 ```
 
@@ -223,17 +223,17 @@ For an **update to an existing Docker deployment**, three specific traps to neve
 **1. rsync with multiple trailing-slash sources merges into the target root.** Do NOT pass several `dir/` sources to a single target. The contents collapse together and `--delete` then wipes the original directory names. Always one rsync per source directory:
 
 ```bash
-rsync -az --delete src/     specter@<IP>:/home/specter/phantom/src/
-rsync -az --delete public/  specter@<IP>:/home/specter/phantom/public/
-rsync -az --delete scripts/ specter@<IP>:/home/specter/phantom/scripts/
+rsync -az --delete src/     <user>@<host>:/home/<user>/phantom/src/
+rsync -az --delete public/  <user>@<host>:/home/<user>/phantom/public/
+rsync -az --delete scripts/ <user>@<host>:/home/<user>/phantom/scripts/
 ```
 
-**2. Alpine overlays into the `phantom_public` (or any phantom) volume must chown to uid 999.** Phantom inside the container runs as `uid=999(phantom)`. The host source files are owned by `specter` at uid 1000, and `cp -av` preserves numeric ownership. Without the chown, the volume ends up owned by uid 1000 and the phantom container cannot write to `/app/public` (or wherever the volume mounts). Bake the chown into the overlay:
+**2. Alpine overlays into the `phantom_public` (or any phantom) volume must chown to uid 999.** Phantom inside the container runs as `uid=999(phantom)`. The host source files are owned by your host user (typically uid 1000), and `cp -av` preserves numeric ownership. Without the chown, the volume ends up owned by uid 1000 and the phantom container cannot write to `/app/public` (or wherever the volume mounts). Bake the chown into the overlay:
 
 ```bash
 docker run --rm \
   -v phantom_phantom_public:/dst \
-  -v /home/specter/phantom/public:/src \
+  -v /home/<user>/phantom/public:/src \
   alpine sh -c 'cp -av /src/. /dst/ && chown -R 999:999 /dst'
 ```
 
@@ -273,7 +273,7 @@ Verify after every deploy with `docker exec phantom sh -c 'touch /app/public/_w 
 ## What NOT to Do
 
 - **Don't hardcode what the agent can do.** This is the Cardinal Rule. If TypeScript is doing something the agent can do (detect frameworks, parse URLs, classify intent), you are violating the core principle.
-- **Don't modify frozen Specter templates.** The cloud-init, systemd unit, and Caddyfile in Specter are shared across all deployments. Changes there affect every VM.
+- **Don't modify shared deployment templates.** Cloud-init, systemd units, and reverse-proxy configs are shared across deployments. Changes there affect every machine that uses them.
 - **Don't run as root in Docker.** Claude Code CLI rejects --dangerously-skip-permissions as root. The non-root phantom user with group_add for Docker socket is the correct pattern.
 - **Don't use inline handlers for dynamic tools.** The "inline" handler type (new Function) was removed in Phase A for RCE prevention. Only "shell" and "script" handlers are allowed.
 - **Don't store secrets in phantom-config/ or memory.** Evolved config is version-controlled and visible. Secrets go in .env files only.

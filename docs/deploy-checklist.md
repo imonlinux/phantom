@@ -1,28 +1,22 @@
 # Phantom Deployment Checklist
 
-Step-by-step guide to deploy a Phantom agent for a user.
+Step-by-step guide to deploy a Phantom agent on a fresh VM.
 
 ## Prerequisites
 
 Before you start, you need:
 
-1. **Specter installed and configured** (`specter init` done, golden image built)
+1. **A VM or server** (any provider; Ubuntu 22.04+, 2+ vCPU, 4GB+ RAM). See [docker-deploy.md](docker-deploy.md).
 2. **An Anthropic API key** (sk-ant-...)
 3. **A Slack workspace** where the user is a member
 
-## Step 1: Spin Up a VM via Specter
+## Step 1: Provision a VM
 
-Use the Specter TUI or CLI:
+Use your provider of choice. A $5-20/month instance is enough to start.
 
-```bash
-specter deploy <agent-name> --server-type cx53 --location fsn1 --yes
-```
-
-- **agent-name**: lowercase, letters/numbers/hyphens only. Becomes the subdomain (e.g., `scout` -> `scout.ghostwright.dev`)
-- **cx53**: 16 vCPU, 32GB RAM, 320GB disk, $18.99/month. Recommended size.
-- **fsn1**: Falkenstein datacenter. Use this if nbg1 has availability issues.
-
-Wait for the deploy to complete (~90 seconds). Note the IP address from the output.
+- Pick a hostname you can point DNS at (e.g., `phantom.example.com`), or plan to use the raw IP for local-only use.
+- Note the IP address from the output.
+- Verify SSH access: `ssh root@<IP>` (or your admin user).
 
 ## Step 2: Create a Slack App for This User
 
@@ -100,13 +94,21 @@ Format: `U` followed by alphanumeric characters (e.g., `UKWMQ41F0`)
 
 ## Step 4: Create the Env File
 
-Create a file at `.env.<name>` in the Phantom repo root:
+Clone the repo on the VM (or on your machine and copy it over), then create `.env` from the template:
+
+```bash
+git clone https://github.com/imonlinux/phantom.git && cd phantom
+cp .env.example .env
+```
+
+Fill in:
 
 ```
 ANTHROPIC_API_KEY=sk-ant-your-api-key
 SLACK_BOT_TOKEN=xoxb-their-bot-token
 SLACK_APP_TOKEN=xapp-their-app-token
 OWNER_SLACK_USER_ID=UTHEIR_USER_ID
+PHANTOM_NAME=<name>
 ```
 
 No channel ID needed. Phantom will DM the user directly.
@@ -119,56 +121,25 @@ If the IP was previously used by another VM, SSH will reject the connection:
 ssh-keygen -R <IP_ADDRESS>
 ```
 
-## Step 6: Deploy Phantom to the VM
-
-Run these commands in order. Replace `<IP>` with the VM's IP and `<name>` with the agent name.
+## Step 6: Deploy Phantom
 
 ```bash
-# 1. Sync code to VM
-rsync -az -e "ssh -o StrictHostKeyChecking=no" \
-  --exclude='node_modules' --exclude='.git' --exclude='data' \
-  --exclude='.env*' --exclude='local' --exclude='*.db' \
-  /path/to/phantom/ specter@<IP>:/home/specter/phantom/
+# 1. Install Docker (skip if already present)
+curl -fsSL https://get.docker.com | sh
 
-# 2. Copy env file
-scp -o StrictHostKeyChecking=no \
-  /path/to/phantom/.env.<name> \
-  specter@<IP>:/home/specter/phantom/.env.local
+# 2. Start the stack (builds the agent image from source)
+docker compose up -d
 
-# 3. Install dependencies
-ssh -o StrictHostKeyChecking=no specter@<IP> \
-  "cd /home/specter/phantom && bun install --production"
-
-# 4. Start Docker services (Qdrant + Ollama)
-ssh -o StrictHostKeyChecking=no specter@<IP> \
-  "cd /home/specter/phantom && docker compose up -d"
-
-# 5. Pull embedding model (takes 15-30 seconds first time)
-ssh -o StrictHostKeyChecking=no specter@<IP> \
-  "docker exec phantom-ollama ollama pull nomic-embed-text"
-
-# 6. Initialize Phantom config (reads env vars, generates MCP tokens)
-ssh -o StrictHostKeyChecking=no specter@<IP> \
-  "cd /home/specter/phantom && rm -rf config/phantom.yaml config/channels.yaml config/mcp.yaml phantom-config/meta/version.json && source .env.local && PHANTOM_NAME=<name> bun run src/cli/main.ts init --yes"
-
-# 7. Start Phantom
-ssh -T -o StrictHostKeyChecking=no specter@<IP> << 'ENDSSH'
-cd /home/specter/phantom
-pkill -f bun 2>/dev/null || true
-sleep 2
-source .env.local
-nohup bun run src/index.ts > /tmp/phantom.log 2>&1 &
-sleep 8
-tail -15 /tmp/phantom.log
-ENDSSH
+# 3. Wait for first boot (2-3 minutes)
+docker logs -f phantom
 ```
 
 ## Step 7: Verify
 
-Check the logs from Step 6 output. You should see:
+Check the logs from Step 6. You should see:
 
 ```
-[phantom] Config loaded: <name> (claude-opus-4-7, effort: max)
+[phantom] Config loaded: <name> (<model>, effort: <effort>)
 [roles] Loaded role: Software Engineer (swe)
 [phantom] Database ready
 [memory] Memory system initialized successfully.
@@ -192,10 +163,10 @@ Key things to verify:
 Also verify the health endpoint:
 
 ```bash
-curl -s https://<name>.ghostwright.dev/health | python3 -m json.tool
+curl -s http://localhost:3100/health | python3 -m json.tool
 ```
 
-Should show: status ok, Slack true, Qdrant true, Ollama true, evolution generation 0.
+Should show: status ok, Slack true, Qdrant true, Ollama true, evolution generation 0. If you put a reverse proxy in front, verify `https://<your-domain>/health` answers too.
 
 ## Step 8: Confirm with the User
 
@@ -211,59 +182,53 @@ The user should have received a personalized DM from Phantom. Ask them to reply 
 | Slack not connecting | Check bot token and app token are correct |
 | No DM received | Check OWNER_SLACK_USER_ID is correct |
 | Health endpoint 502 | Phantom may still be starting, wait 30 seconds |
-| "Already initialized" on init | Remove config files first (step 6 does this) |
-| TLS cert failure | Let's Encrypt rate limit. Use a different agent name or wait. |
+| "Already initialized" on init | Remove config files and restart the container |
+| Volume permission denied | Pre-chown named volumes to uid 999 (see docker-deploy.md) |
+| TLS cert failure | Let's Encrypt rate limit. Use a different hostname or wait. |
 
 ## MCP Tokens
 
-The `phantom init --yes` step prints MCP tokens. Save the Admin token. This is used to connect from Claude Code:
+The first boot initializes MCP tokens and prints them to the container log. To create one explicitly:
+
+```bash
+docker exec phantom bun run phantom token create --client claude-code --scope operator
+```
+
+This is used to connect from Claude Code:
 
 ```json
 {
   "mcpServers": {
     "phantom": {
       "type": "http",
-      "url": "https://<name>.ghostwright.dev/mcp",
+      "url": "https://<your-domain>/mcp",
       "headers": {
-        "Authorization": "Bearer <admin-token>"
+        "Authorization": "Bearer <token>"
       }
     }
   }
 }
 ```
 
-## Chat UI on Bare Metal Deploys
+## Chat UI
 
-Bare metal deployments (rsync-based, not Docker Hub) need to build and overlay the chat client manually after syncing code:
+Docker deploys get the chat client automatically: the image ships a pre-built chat-ui SPA, and the entrypoint seeds it into the `phantom_public` volume on every start. No manual step is needed.
+
+For bare-metal (non-Docker) runs, build it manually:
 
 ```bash
-# On the VM, after rsync:
-cd /home/specter/phantom/chat-ui
+cd phantom/chat-ui
 bun install --frozen-lockfile
 bun run build
 cp -r dist/* ../public/chat/
 ```
 
-Docker Hub deploys get this automatically. The Docker image includes a pre-built chat-ui SPA, and the entrypoint seeding logic copies it into the `phantom_public` volume on every start. No manual overlay is needed.
-
 ## Updating a Deployed Phantom
 
-To deploy new code to an existing VM:
-
 ```bash
-# Sync latest code (does NOT touch .env.local, data, or config)
-rsync -az -e "ssh -o StrictHostKeyChecking=no" \
-  --exclude='node_modules' --exclude='.git' --exclude='data' \
-  --exclude='.env*' --exclude='local' --exclude='*.db' \
-  --exclude='config' --exclude='phantom-config' \
-  /path/to/phantom/ specter@<IP>:/home/specter/phantom/
-
-# Restart
-ssh specter@<IP> "cd /home/specter/phantom && pkill -f bun; sleep 2; source .env.local && nohup bun run src/index.ts > /tmp/phantom.log 2>&1 &"
+cd phantom
+git pull
+docker compose up -d --build phantom
 ```
 
-Note: the update rsync excludes config/ and phantom-config/ to preserve the agent's evolved configuration and memory.
-
-## Deployed Agents Reference
-
-Production deployments are tracked internally. Use `specter list` to see active VMs.
+The rebuild does not touch `.env`, config volumes, or data volumes. The agent's evolved configuration and memory are preserved.

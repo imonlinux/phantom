@@ -147,7 +147,7 @@ For web chat specifically: the client sends `POST /chat/sessions/:id/message`, t
 | Channels | Slack Bolt, Web Chat (SSE), Telegraf, ImapFlow, Nodemailer |
 | Chat Client | React 19, Vite, shadcn/ui, Tailwind v4 |
 | Config | YAML + Zod validation |
-| Process | systemd (on Specter VMs) |
+| Process | Docker Compose (recommended), systemd (bare metal) |
 
 ## File Structure
 

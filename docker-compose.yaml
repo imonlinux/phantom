@@ -1,6 +1,6 @@
 # Phantom AI Agent - Full Stack
 # Usage: docker compose up -d
-# Docs: https://github.com/ghostwright/phantom
+# Docs: https://github.com/imonlinux/phantom
 
 services:
   # =========================================================================

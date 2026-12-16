@@ -62,8 +62,8 @@ You now have three values: a `xoxb-` token, a `xapp-` token, and a `U...` user I
 Download the compose file and env template:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ghostwright/phantom/main/docker-compose.user.yaml -o docker-compose.yaml
-curl -fsSL https://raw.githubusercontent.com/ghostwright/phantom/main/.env.example -o .env
+git clone https://github.com/imonlinux/phantom.git && cd phantom
+cp .env.example .env
 ```
 
 Open `.env` in your editor and fill in these values:
@@ -237,12 +237,10 @@ SSH into your VM and install Docker:
 curl -fsSL https://get.docker.com | sh
 ```
 
-Create a directory and download the files:
+Create a directory and clone the repo:
 
 ```bash
-mkdir -p ~/phantom && cd ~/phantom
-
-curl -fsSL https://raw.githubusercontent.com/ghostwright/phantom/main/docker-compose.user.yaml -o docker-compose.yaml
+git clone https://github.com/imonlinux/phantom.git ~/phantom && cd ~/phantom
 ```
 
 Create your `.env` file:

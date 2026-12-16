@@ -10,7 +10,7 @@ Authorization: Bearer <token>
 Content-Type: application/json
 ```
 
-The MCP server uses Streamable HTTP transport on port 3100. If running behind Caddy (Specter default), HTTPS is automatic on port 443.
+The MCP server uses Streamable HTTP transport on port 3100. If running behind a reverse proxy such as Caddy, HTTPS is automatic on port 443.
 
 ## Authentication
 
@@ -125,7 +125,7 @@ In the connecting Phantom's `config/phantom.yaml`:
 ```yaml
 peers:
   swe-phantom:
-    url: https://swe.ghostwright.dev/mcp
+    url: https://swe-phantom.example.com/mcp
     token: "bearer-token"
     description: "Software Engineering Phantom"
 ```

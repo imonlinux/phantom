@@ -20,11 +20,11 @@ timeout_minutes: 240
 # Peer Phantom connections (other Phantoms this instance can query via MCP)
 # peers:
 #   swe-phantom:
-#     url: https://swe.ghostwright.dev/mcp
+#     url: https://swe-phantom.example.com/mcp
 #     token: "bearer-token-for-swe"
 #     description: "Software Engineering Phantom"
 #   data-phantom:
-#     url: https://data.ghostwright.dev/mcp
+#     url: https://data-phantom.example.com/mcp
 #     token: "bearer-token-for-data"
 #     description: "Data Analyst Phantom"
 

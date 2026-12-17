@@ -115,7 +115,7 @@ export async function deliverResult(job: ScheduledJob, text: string, ctx: Delive
 				const username = target === "owner" ? ctx.nextcloudOwnerUsername ?? null : target;
 				if (!username) {
 					console.error(
-						`[scheduler] Delivery dropped for job "${job.name}": target=owner but channels.yaml nextcloud.owner_username is not configured.`,
+						`[scheduler] Delivery dropped for job "${job.name}": target=owner but channels.yaml nextcloud.owner_user_id is not configured.`,
 					);
 					return "dropped:owner_user_id_unset";
 				}

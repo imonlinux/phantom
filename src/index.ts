@@ -343,7 +343,7 @@ async function main(): Promise<void> {
 			runtime,
 			nextcloudChannel: undefined,
 			telegramChannel: undefined,
-			nextcloudOwnerUsername: channelsConfig?.nextcloud?.owner_username ?? null,
+			nextcloudOwnerUsername: channelsConfig?.nextcloud?.owner_user_id ?? null,
 			telegramOwnerChatId:
 				Array.isArray(telegramOwnerUserIds) && telegramOwnerUserIds.length > 0 ? telegramOwnerUserIds[0] : null,
 		});
@@ -886,7 +886,7 @@ async function main(): Promise<void> {
 		scheduler.setSlackChannel(slackChannel, channelsConfig?.slack?.owner_user_id ?? null);
 	}
 	if (scheduler && nextcloudChannel) {
-		scheduler.setNextcloudChannel(nextcloudChannel, channelsConfig?.nextcloud?.owner_username ?? null);
+		scheduler.setNextcloudChannel(nextcloudChannel, channelsConfig?.nextcloud?.owner_user_id ?? null);
 	}
 	if (scheduler && telegramChannel) {
 		const telegramOwnerUserIds = channelsConfig?.telegram?.owner_user_ids;
